@@ -1,0 +1,197 @@
+name: DPRO BAKERY independent owner DEMO R1
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/dpro-bakery-owner-demo-r1.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+  pages: write
+concurrency:
+  group: bakery-owner-demo-r1
+  cancel-in-progress: false
+jobs:
+  patch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install browser QA
+        run: |
+          python -m pip install playwright==1.51.0
+          python -m playwright install --with-deps chromium
+      - name: Generate isolated owner and verify before commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          ROOT="$PWD"
+          QA_DIR=$(mktemp -d)
+          trap 'rm -rf "$QA_DIR"' EXIT
+          cp owner.html "$QA_DIR/owner.html"
+          cd "$QA_DIR"
+          cat > model.js <<'DPRO_BAKERY_EOF'
+          'use strict';
+          const BakeryDemo=(()=>{
+          const today=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Tokyo',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+          const nowTime=()=>new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Tokyo',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date());
+          const addDays=(d,n)=>{const t=new Date(d+'T12:00:00Z');t.setUTCDate(t.getUTCDate()+n);return t.toISOString().slice(0,10)};
+          const validDate=d=>/^\d{4}-\d\d-\d\d$/.test(d)&&!isNaN(Date.parse(d+'T12:00:00Z'))&&addDays(d,0)===d;
+          const half=t=>/^([01]\d|2[0-3]):(00|30)$/.test(t);
+          const done=s=>['picked_up','cancelled','no_show'].includes(s);
+          const clone=x=>JSON.parse(JSON.stringify(x));
+          let orders,products,customers,rule,closed,seq;
+          function reset(){seq=6;products=[{product_code:'BK01',product_name:'国産小麦の食パン',price:480,preorder_price:480,daily_preorder_limit:8,is_preorder_available:true,display_order:1,description:'定番の食パン'},{product_code:'BK02',product_name:'バタークロワッサン',price:280,preorder_price:280,daily_preorder_limit:12,is_preorder_available:true,display_order:2,description:'人気の焼きたてパン'},{product_code:'BK03',product_name:'あんぱん',price:220,preorder_price:220,daily_preorder_limit:10,is_preorder_available:true,display_order:3,description:'おやつに'},{product_code:'BK04',product_name:'たまごサンド',price:380,preorder_price:380,daily_preorder_limit:6,is_preorder_available:false,display_order:4,description:'受付停止例'}];customers=Array.from({length:4},(_,i)=>({customer_name:`DEMO お客様${i+1}`,member_code:`DEMO-BK-00${i+1}`,eco:i%2===0?'希望':'未設定'}));rule={closed_weekdays:[3],pickup_times:['10:00','10:30','11:00','11:30','12:00','12:30','15:00','15:30','17:00','17:30'],cutoff_time:'10:00',max_days_ahead:14,max_orders_per_day:20};closed=[];orders=['pending','pending','preparing','ready','picked_up','cancelled'].map((status,i)=>{const p=products[i%3],c=customers[i%4],qty=i%2+1;return{id:`D${i+1}`,pickup_date:today(),pickup_time:rule.pickup_times[i],customer_name:c.customer_name,member_code:c.member_code,items:[{product_code:p.product_code,product_name:p.product_name,quantity:qty}],total_amount:p.price*qty,status}});}
+          function data(){return clone({orders,products,customers,rule,closed})}
+          function counts(date=today()){const rows=orders.filter(x=>x.pickup_date===date);return{total:rows.length,pending:rows.filter(x=>x.status==='pending').length,preparing:rows.filter(x=>x.status==='preparing').length,ready:rows.filter(x=>x.status==='ready').length,active:rows.filter(x=>!done(x.status)).length}}
+          function isClosed(d){return rule.closed_weekdays.includes(new Date(d+'T12:00:00Z').getUTCDay())||closed.some(x=>x.closed_date===d)}
+          function nextDay(){for(let i=1;i<=rule.max_days_ahead;i++){const d=addDays(today(),i);if(!isClosed(d))return d}return ''}
+          function transition(id,status){const r=orders.find(x=>x.id===id);if(!r)throw Error('取り置きがありません');const allowed={pending:['preparing','ready','cancelled','no_show'],preparing:['ready','cancelled','no_show'],ready:['picked_up','cancelled','no_show']};if(!(allowed[r.status]||[]).includes(status))throw Error('この状態への変更はできません');r.status=status;return clone(r)}
+          function bookedQty(code,date){return orders.filter(x=>x.pickup_date===date&&!['cancelled','no_show'].includes(x.status)).flatMap(x=>x.items).filter(x=>x.product_code===code).reduce((s,x)=>s+x.quantity,0)}
+          function create({date,time,code,quantity,member}){if(!validDate(date)||date<today()||date>addDays(today(),rule.max_days_ahead))throw Error('受付期間外です');if(!half(time)||!rule.pickup_times.includes(time))throw Error('30分単位の受取枠を選択してください');if(date===today()&&(time<=nowTime()||nowTime()>=rule.cutoff_time))throw Error('過去または当日締切後です');if(isClosed(date))throw Error('休業日は受付できません');if(orders.filter(x=>x.pickup_date===date&&!['cancelled','no_show'].includes(x.status)).length>=rule.max_orders_per_day)throw Error('1日の受付上限です');const p=products.find(x=>x.product_code===code),c=customers.find(x=>x.member_code===member);if(!p||!p.is_preorder_available)throw Error('受付停止中です');if(!c)throw Error('架空会員を選択してください');if(!Number.isInteger(quantity)||quantity<1||quantity>99)throw Error('数量が不正です');if(p.daily_preorder_limit!==null&&bookedQty(code,date)+quantity>p.daily_preorder_limit)throw Error('商品上限を超えています');const r={id:`D${++seq}`,pickup_date:date,pickup_time:time,customer_name:c.customer_name,member_code:c.member_code,items:[{product_code:code,product_name:p.product_name,quantity}],total_amount:p.preorder_price*quantity,status:'pending'};orders.push(r);return clone(r)}
+          function saveProduct(code,p){const r=products.find(x=>x.product_code===code);if(!r||!Number.isInteger(p.preorder_price)||p.preorder_price<0||p.preorder_price>100000||p.daily_preorder_limit!==null&&(!Number.isInteger(p.daily_preorder_limit)||p.daily_preorder_limit<0||p.daily_preorder_limit>999)||!Number.isInteger(p.display_order)||p.display_order<0||p.display_order>9999)throw Error('商品設定を確認してください');Object.assign(r,clone(p));return clone(r)}
+          function saveRule(r,c){if(!Array.isArray(r.closed_weekdays)||r.closed_weekdays.some(x=>!Number.isInteger(x)||x<0||x>6)||!Array.isArray(r.pickup_times)||!r.pickup_times.length||r.pickup_times.some(x=>!half(x))||!half(r.cutoff_time)||!Number.isInteger(r.max_days_ahead)||r.max_days_ahead<1||r.max_days_ahead>62||!Number.isInteger(r.max_orders_per_day)||r.max_orders_per_day<1||r.max_orders_per_day>999)throw Error('受付設定を確認してください（時間は00・30分）');if(c.some(x=>!validDate(x.closed_date)||x.closed_date<today()||x.closed_date>addDays(today(),61)))throw Error('臨時休業日は今日から62日以内を指定してください');rule=clone(r);rule.pickup_times=[...new Set(rule.pickup_times)].sort();closed=clone(c);return data()}
+          function lookup(member){return clone(orders.filter(x=>x.member_code===member&&x.pickup_date===today()&&!done(x.status)))}
+          reset();return{today,addDays,validDate,half,done,reset,data,counts,isClosed,nextDay,transition,create,saveProduct,saveRule,lookup,bookedQty};})();
+          if(typeof module!=='undefined')module.exports=BakeryDemo;
+          DPRO_BAKERY_EOF
+          cat > test-model.cjs <<'DPRO_BAKERY_EOF'
+          const assert=require('node:assert/strict'),D=require('./model.js');let n=0;function test(name,fn){fn();console.log('PASS '+name);n++}
+          const day=D.nextDay(),base={date:day,time:'10:00',code:'BK01',quantity:1,member:'DEMO-BK-001'};
+          test('today six',()=>assert.equal(D.counts().total,6));test('pending two',()=>assert.equal(D.counts().pending,2));test('active four',()=>assert.equal(D.counts().active,4));test('status prepare',()=>assert.equal(D.transition('D1','preparing').status,'preparing'));test('count updates',()=>assert.equal(D.counts().preparing,2));test('ready then pickup',()=>{D.transition('D1','ready');D.transition('D1','picked_up');assert.equal(D.counts().active,3)});test('finished blocked',()=>assert.throws(()=>D.transition('D1','pending')));test('non-ready pickup blocked',()=>assert.throws(()=>D.transition('D2','picked_up')));test('valid preorder',()=>assert.equal(D.create(base).total_amount,480));test('date isolation',()=>assert.equal(D.counts(day).total,1));test('past blocked',()=>assert.throws(()=>D.create({...base,date:D.addDays(D.today(),-1)})));test('bad minute blocked',()=>assert.throws(()=>D.create({...base,time:'10:15'})));test('bad date blocked',()=>assert.throws(()=>D.create({...base,date:'2026-02-31'})));test('stopped product blocked',()=>assert.throws(()=>D.create({...base,code:'BK04'})));test('daily product capacity',()=>assert.throws(()=>D.create({...base,quantity:8})));test('bad member blocked',()=>assert.throws(()=>D.create({...base,member:'real'})));test('product price change',()=>{D.saveProduct('BK01',{preorder_price:500,daily_preorder_limit:8,display_order:1,is_preorder_available:true});assert.equal(D.create(base).total_amount,500)});test('historical amount unchanged',()=>assert.equal(D.data().orders.find(x=>x.id==='D7').total_amount,480));test('special holiday',()=>{D.saveRule(D.data().rule,[{closed_date:day,reason:'臨時'}]);assert.throws(()=>D.create(base))});test('past holiday blocked',()=>assert.throws(()=>D.saveRule(D.data().rule,[{closed_date:D.addDays(D.today(),-1)}])));test('invalid schedule blocked',()=>assert.throws(()=>D.saveRule({...D.data().rule,pickup_times:['10:15']},[])));test('day cap blocked',()=>{D.saveRule({...D.data().rule,max_orders_per_day:2},[]);assert.throws(()=>D.create(base))});test('QR code lookup only active',()=>{assert(D.lookup('DEMO-BK-004').every(x=>!D.done(x.status)));assert.equal(D.lookup('wrong').length,0)});test('reset',()=>{D.reset();assert.equal(D.counts().total,6);assert.equal(D.data().products[0].preorder_price,480)});console.log(`${n}/${n} PASS`)
+          DPRO_BAKERY_EOF
+          cat > ui.js <<'DPRO_BAKERY_EOF'
+          const $=id=>document.getElementById(id);
+          let specialClosedDays=new Map(),showOnlyActive=false,selectedDate=BakeryDemo.today(),statusFilter='',memberFilter='',currentView='owner',authenticated=false;
+          const getPreorderRows=()=>BakeryDemo.data().orders;
+          const getProductRows=()=>BakeryDemo.data().products;
+          const demoViews={owner:'todoSection',preorders:'preordersSection',staff:'preordersSection',products:'productsSection',customers:'customersSection',settings:'pickupSection',eco:'ecoSection',catalog:'catalogSection',guide:'guideSection',wallet:'walletSection'};
+          function setDemoStatus(id,msg,tone='ok'){setStatus(id,msg,tone)}
+          function renderAll(){renderTodayTasks(getPreorderRows());renderPreorders();renderProducts();renderCustomersDemo();renderCatalog();}
+          function showView(view){if(!authenticated||!demoViews[view])return;currentView=view;for(const id of new Set(Object.values(demoViews)))$(id).hidden=id!==demoViews[view];$('demoBack').hidden=view==='owner';$('staffDemo').hidden=view!=='staff';$('demoViewTitle').textContent=({owner:'ダッシュボード',preorders:'取り置き一覧',staff:'スタッフ・受け渡し',products:'商品・取り置き上限',customers:'顧客一覧',settings:'営業日・休業日',eco:'ECOレスキュー',catalog:'お客様カタログ・取り置き',guide:'操作ガイド',wallet:'会員証・チャージ（説明）'})[view];document.querySelectorAll('[data-view]').forEach(el=>el.setAttribute('aria-current',el.dataset.view===view?'page':'false'));if(view==='settings'){$('pickupSection').open=true;loadSettings()}if(view==='staff'||view==='preorders'){selectedDate=BakeryDemo.today();$('demoDate').value=selectedDate;statusFilter='';memberFilter='';showOnlyActive=view==='staff';$('qrLookup').value='';renderPreorders()}if(view==='catalog')renderCatalog();window.scrollTo({top:0,behavior:'auto'});}
+          function cardRoute(filter){showView('preorders');statusFilter=filter;renderPreorders()}
+          function preorderActionButtons(p){const map={pending:[['preparing','準備中'],['ready','準備完了'],['cancelled','取消'],['no_show','未受取']],preparing:[['ready','準備完了'],['cancelled','取消'],['no_show','未受取']],ready:[['picked_up','受け渡し済み'],['cancelled','取消'],['no_show','未受取']]};return (map[p.status]||[]).map(([st,label])=>`<button type="button" class="${st==='picked_up'?'dark':st==='ready'?'green':'ghost'}" data-preorder-id="${escapeHtml(p.id)}" data-preorder-status="${st}">${label}</button>`).join('')+`<button class="blue" type="button" data-copy-line="${escapeHtml(p.id)}">LINE文面</button>`}
+          function bindPreorderActionButtons(){document.querySelectorAll('[data-preorder-id]').forEach(b=>b.onclick=()=>{if(!confirm('架空の取り置き状態を変更しますか？'))return;try{BakeryDemo.transition(b.dataset.preorderId,b.dataset.preorderStatus);renderAll();setDemoStatus('preordersStatus','模擬保存しました。')}catch(e){setDemoStatus('preordersStatus',e.message,'ng')}});document.querySelectorAll('[data-copy-line]').forEach(b=>b.onclick=()=>{const p=getPreorderRows().find(x=>x.id===b.dataset.copyLine);$('demoLineDraft').value=preorderLineMessage(p,p.status==='ready'?'ready':'remind');$('lineDraftDialog').showModal()})}
+          function saveProduct(key){try{BakeryDemo.saveProduct(key,{preorder_price:Number($('prod_price_'+key).value),is_preorder_available:$('prod_preorder_'+key).checked,daily_preorder_limit:$('prod_limit_'+key).value===''?null:Number($('prod_limit_'+key).value),display_order:Number($('prod_order_'+key).value),preorder_admin_note:$('prod_note_'+key).value});renderAll();setDemoStatus('productsStatus','商品設定を模擬保存しました。')}catch(e){setDemoStatus('productsStatus',e.message,'ng')}}
+          function renderCustomersDemo(){$('demoCustomers').innerHTML=BakeryDemo.data().customers.map(c=>`<tr><td>${escapeHtml(c.customer_name)}</td><td>${escapeHtml(c.member_code)}</td><td>${escapeHtml(c.eco)}</td></tr>`).join('')}
+          function loadSettings(){const d=BakeryDemo.data(),r=d.rule;document.querySelectorAll('[name=closedWeekday]').forEach(e=>e.checked=r.closed_weekdays.includes(Number(e.value)));$('pickupTimesInput').value=r.pickup_times.join(',');$('cutoffInput').value=r.cutoff_time;$('maxDaysAheadInput').value=r.max_days_ahead;$('maxOrdersInput').value=r.max_orders_per_day;specialClosedDays=new Map(d.closed.map(x=>[x.closed_date,x.reason]));buildSpecialClosedCalendar();renderSpecialClosedDays();setDemoStatus('pickupStatus','架空の設定を読み込みました。')}
+          function saveSettings(){try{BakeryDemo.saveRule({closed_weekdays:[...document.querySelectorAll('[name=closedWeekday]:checked')].map(e=>Number(e.value)),pickup_times:$('pickupTimesInput').value.split(',').map(x=>x.trim()).filter(Boolean),cutoff_time:$('cutoffInput').value,max_days_ahead:Number($('maxDaysAheadInput').value),max_orders_per_day:Number($('maxOrdersInput').value)},[...specialClosedDays].map(([closed_date,reason])=>({closed_date,reason})));renderAll();setDemoStatus('pickupStatus','取り置き設定を模擬保存しました。')}catch(e){setDemoStatus('pickupStatus',e.message,'ng')}}
+          function renderCatalog(){const d=BakeryDemo.data(),r=d.rule;const old=$('catProduct').value;$('catProduct').innerHTML=d.products.map(p=>`<option value="${p.product_code}" ${p.is_preorder_available?'':'disabled'}>${escapeHtml(p.product_name)} ${p.preorder_price}円${p.is_preorder_available?'':'（受付停止）'}</option>`).join('');if(d.products.some(p=>p.product_code===old&&p.is_preorder_available))$('catProduct').value=old;$('catMember').innerHTML=d.customers.map(c=>`<option value="${c.member_code}">${escapeHtml(c.customer_name)}</option>`).join('');$('catDate').min=BakeryDemo.today();$('catDate').max=BakeryDemo.addDays(BakeryDemo.today(),r.max_days_ahead);if(!$('catDate').value||$('catDate').value<$('catDate').min||$('catDate').value>$('catDate').max)$('catDate').value=BakeryDemo.nextDay()||BakeryDemo.today();$('catTime').innerHTML=r.pickup_times.map(t=>`<option>${t}</option>`).join('');$('demoCatalogCards').innerHTML=d.products.map(p=>`<div class="card"><strong>${escapeHtml(p.product_name)}</strong><div>${p.preorder_price}円</div><small>${p.is_preorder_available?'取り置き受付中':'受付停止'}</small></div>`).join('')}
+          function resetDemo(){BakeryDemo.reset();selectedDate=BakeryDemo.today();$('demoDate').value=selectedDate;statusFilter='';memberFilter='';showOnlyActive=false;$('catDate').value='';$('catQty').value='1';$('ecoMessageBox').value='';$('qrLookup').value='';loadSettings();renderAll();showView('owner');setDemoStatus('summaryStatus','この画面の架空データだけを初期化しました。')}
+          function ecoText(kind='gentle'){const p=$('ecoProductInput').value.trim(),q=Number($('ecoQuantityInput').value),v=Number($('ecoPriceInput').value);if(!p||!Number.isInteger(q)||q<1||!Number.isInteger(v)||v<1){setDemoStatus('ecoStatus','商品名・数量・価格を確認してください。','ng');return}$('ecoMessageBox').value=`【DEMO・送信しないでください】\n${({gentle:'本日のパンのお知らせ',rain:'雨の日のお知らせ',closing:'閉店前のECOレスキュー'})[kind]||'ECOレスキュー'}\n${p} ${q}点 / ${v}円\nお近くの方はぜひご覧ください。`;setDemoStatus('ecoStatus','架空LINE文面を作成しました。送信は行いません。')}
+          function copyDraft(id,status){const e=$(id);if(!e.value)return;try{e.focus();e.select();const ok=document.execCommand('copy');setDemoStatus(status,ok?'架空文面をコピーしました。送信しません。':'文面を選択しました。手動でコピーできます。',ok?'ok':'info')}catch{setDemoStatus(status,'文面を選択しました。手動でコピーできます。','info')}}
+          $('demoLogin').addEventListener('submit',e=>{e.preventDefault();if($('demoCode').value!=='1234'){$('demoLoginError').textContent='DEMOコードを確認してください。';return}authenticated=true;$('demoGate').hidden=true;$('demoApp').hidden=false;resetDemo();const v=new URLSearchParams(location.search).get('view');if(v&&demoViews[v])showView(v)});
+          $('demoLogout').onclick=()=>{authenticated=false;BakeryDemo.reset();$('demoApp').hidden=true;$('demoGate').hidden=false;$('demoCode').value='';$('demoLoginError').textContent='';$('demoCode').focus()};$('demoReset').onclick=resetDemo;$('demoBack').onclick=()=>showView('owner');document.querySelectorAll('[data-view]').forEach(e=>e.onclick=()=>showView(e.dataset.view));
+          for(const [id,filter] of [['cardPending','pending'],['cardPreparing','preparing'],['cardReady','ready'],['cardPreorders','']]){const c=$(id).parentElement;c.tabIndex=0;c.setAttribute('role','button');c.classList.add('click-card');c.onclick=()=>cardRoute(filter);c.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();cardRoute(filter)}}}const eco=$('cardEcoSignal').parentElement;eco.tabIndex=0;eco.setAttribute('role','button');eco.classList.add('click-card');eco.onclick=()=>showView('eco');eco.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();showView('eco')}};
+          $('todoBoard').addEventListener('click',e=>{const a=e.target.closest('a[href^="#"]');if(!a)return;e.preventDefault();const v=Object.keys(demoViews).find(k=>demoViews[k]===a.getAttribute('href').slice(1));if(a.getAttribute('href')==='#staffSection')showView('staff');else if(v)showView(v)});
+          $('reloadTodoButton').onclick=renderAll;$('reloadPreordersButton').onclick=renderAll;$('reloadProductsButton').onclick=renderAll;$('filterActiveButton').onclick=()=>{showOnlyActive=true;statusFilter='';memberFilter='';renderPreorders()};$('filterAllButton').onclick=()=>{showOnlyActive=false;statusFilter='';memberFilter='';renderPreorders()};$('demoDate').value=selectedDate;$('demoDate').onchange=()=>{if(BakeryDemo.validDate($('demoDate').value)){selectedDate=$('demoDate').value;statusFilter='';memberFilter='';renderPreorders()}};
+          $('qrCheck').onclick=()=>{const code=$('qrLookup').value.trim();selectedDate=BakeryDemo.today();$('demoDate').value=selectedDate;showOnlyActive=true;statusFilter='';memberFilter=code||'__no_member__';renderPreorders();setDemoStatus('preordersStatus',`${BakeryDemo.lookup(code).length}件の架空取り置きを照合しました。受け渡しは確認後に操作してください。`)};
+          $('copyTodaySummaryButton').onclick=()=>{$('demoLineDraft').value=getPreorderRows().filter(p=>p.pickup_date===selectedDate).map(p=>`${p.pickup_time} ${p.customer_name} / ${itemText(p)} / ${statusLabel(p.status)}`).join('\n');$('lineDraftDialog').showModal()};$('lineDraftClose').onclick=()=>$('lineDraftDialog').close();$('lineDraftCopy').onclick=()=>copyDraft('demoLineDraft','lineDraftStatus');
+          $('createEcoButton').onclick=()=>ecoText();$('copyEcoButton').onclick=()=>copyDraft('ecoMessageBox','ecoStatus');document.querySelectorAll('[data-eco-template]').forEach(b=>b.onclick=()=>ecoText(b.dataset.ecoTemplate));$('loadPickupButton').onclick=loadSettings;$('savePickupButton').onclick=saveSettings;$('buildCalendarButton').onclick=buildSpecialClosedCalendar;$('clearClosedDaysButton').onclick=()=>{specialClosedDays.clear();renderSpecialClosedDays();buildSpecialClosedCalendar()};
+          $('catForm').onsubmit=e=>{e.preventDefault();try{const p=BakeryDemo.create({date:$('catDate').value,time:$('catTime').value,code:$('catProduct').value,quantity:Number($('catQty').value),member:$('catMember').value});renderAll();setDemoStatus('catStatus',`模擬取り置きを登録しました。${p.id} / ${p.total_amount}円。実際の注文ではありません。`)}catch(err){setDemoStatus('catStatus',err.message,'ng')}};
+          DPRO_BAKERY_EOF
+          cat > generate.py <<'DPRO_BAKERY_EOF'
+          from pathlib import Path
+          import re,subprocess
+          from html.parser import HTMLParser
+          p=Path('owner.html'); original=p.read_text(encoding='utf-8'); assert subprocess.check_output(['git','hash-object',str(p)],text=True).strip()=='5bb206c7e67e219cfdf855e224785c448e1aa101','owner baseline changed'
+          style=re.search(r'<style>(.*?)</style>',original,re.S).group(1)
+          def section(id,tag='section'):
+              m=re.findall(r'<'+tag+r'\b[^>]*\bid="'+id+r'"[^>]*>.*?</'+tag+r'>',original,re.S);assert len(m)==1,(id,len(m));return m[0]
+          def fn(name):
+              m=re.findall(r'^    function '+name+r'\(.*?^    }',original,re.M|re.S);assert len(m)==1,(name,len(m));return m[0]
+          # Existing owner panels and renderers are reused, rather than copying the production network/auth code.
+          todo=section('todoSection');todo=todo.replace('② 今日やること','今日やること').replace('ヨガ・ペットサロン・動物病院版の「今日やること」思想を、パン屋向けに移植しました。','今日の取り置き・準備・受け渡しを確認します。')
+          for id in ['cardPending','cardPreparing','cardReady','cardPreorders','cardEcoSignal']:
+              todo,n=re.subn(r'(<div class="value value-small" id="'+id+r'">.*?</div>)',r'\1<small class="demo-card-hint">詳細を確認 →</small>',todo,count=1,flags=re.S);assert n==1
+          pre=section('preordersSection');pre=pre.replace('③ 今日の取り置き対応','取り置き対応').replace('今日の取り置き一覧をコピー','選択日の取り置き一覧を表示')
+          pre=pre.replace('<div class="table-wrap">','<div class="demo-date"><label for="demoDate">受取日</label><input id="demoDate" type="date"></div><div id="staffDemo" hidden><p>QR読取りの代わりに、架空の会員コードを入力して照合します。実QR・カメラ・決済は使用しません。</p><div class="button-row"><input id="qrLookup" placeholder="DEMO-BK-004" aria-label="架空会員コード"><button id="qrCheck" class="green" type="button">会員コード照合</button></div></div><div class="table-wrap">',1)
+          products=section('productsSection').replace('⑥ 商品・取り置き上限','商品・取り置き上限').replace('<div class="table-wrap">','<p>登録商品 <strong id="cardProducts">0</strong>件</p><div class="table-wrap">',1)
+          eco=section('ecoSection').replace('⑤ ECOレスキュー文面','ECOレスキュー文面').replace('対象に合わせたLINE文面を作成してコピーできます。','架空のLINE文面を作成できます。送信しません。')
+          pickup=section('pickupSection','details')
+          for id in ['selectObonButton','selectNewYearButton']:
+              pickup,n=re.subn(r'<button[^>]*id="'+id+r'"[^>]*>.*?</button>','',pickup,count=1,flags=re.S);assert n==1
+          customer='''<section class="panel" id="customersSection"><h2>顧客一覧（架空会員）</h2><div class="table-wrap"><table><thead><tr><th>お客様名</th><th>会員コード</th><th>ECO希望</th></tr></thead><tbody id="demoCustomers"></tbody></table></div></section>'''
+          catalog='''<section class="panel" id="catalogSection"><h2>お客様カタログ・取り置き体験</h2><p>架空の商品と会員で取り置きを体験します。写真付きカタログの実画面・写真登録は今回の模擬操作の対象外です。</p><div id="demoCatalogCards" class="cards"></div><form id="catForm"><div class="form-grid two"><div><label for="catMember">架空会員</label><select id="catMember"></select></div><div><label for="catProduct">商品</label><select id="catProduct"></select></div><div><label for="catDate">受取日</label><input id="catDate" type="date" required></div><div><label for="catTime">受取時間（30分単位）</label><select id="catTime"></select></div><div><label for="catQty">数量</label><input type="number" id="catQty" min="1" max="99" step="1" value="1" required></div></div><button class="green" type="submit">模擬取り置きを登録</button></form><div id="catStatus" class="status-box info" role="status">実注文にはつながりません。</div></section>'''
+          guide='''<section class="panel" id="guideSection"><h2>操作ガイド</h2><p>① 今日やること → 集計カードから取り置き一覧へ。② 準備中・準備完了 → 来店時に受け渡し済み。③ 商品・上限、営業日・休業日を確認。④ お客様取り置き体験で未来の日の模擬注文を登録。⑤ ECO文面を作成。戻るボタンでダッシュボードへ戻ります。</p><p>本番API通信なし・架空データのみ。QRは会員コード入力での照合例、写真・LINE送信・決済・チャージは実行しません。再読み込みまたは初期化で架空データは消えます。実名・電話番号は入力しないでください。</p></section>'''
+          wallet='''<section class="panel" id="walletSection"><h2>会員証・チャージ上位オプション</h2><p>通常プランでは商品カタログ・取り置き・受け渡しを中心にご利用いただきます。会員証、QR来店確認は既存システムの機能です。チャージは個別導入の上位オプションです。本DEMOでは会員コード照合のみ模擬体験できます。実QR発行・現金チャージ・返金・決済は実行しません。</p><button type="button" class="green" data-view="staff">架空会員コード照合へ</button></section>'''
+          nav=[('owner','ダッシュボード'),('preorders','取り置き一覧'),('staff','スタッフ・受け渡し'),('products','商品・取り置き上限'),('customers','顧客一覧'),('settings','営業日・休業日'),('eco','ECOレスキュー'),('catalog','お客様取り置き体験'),('wallet','会員証・上位オプション')]
+          sidebar='<aside class="side-index demo-nav" aria-label="店舗管理メニュー"><strong>DPRO BAKERY</strong><small>店舗管理 / 公開DEMO</small><nav>'+''.join(f'<button type="button" data-view="{v}">{label}</button>' for v,label in nav)+'</nav><div class="demo-bottom"><button type="button" data-view="guide">操作ガイド</button><button type="button" id="demoReset">架空データ初期化</button><button type="button" id="demoLogout">DEMO終了</button><a href="https://dpromstk2000-lab.github.io/dpro-line-systems-site/systems/bakery.html">製品ページへ戻る</a></div></aside>'
+          helpers=['clean','escapeHtml','yen','todayJst','nowJstParts','timeToMinutes','setStatus','statusLabel','statusPillClass','itemText','isDoneStatus','isTodayPreorder','isPastPickup','preorderLineMessage','renderTodayTasks','renderPreorders','productAdminNote','renderProducts','buildSpecialClosedCalendar','renderSpecialClosedDays']
+          code='\n'.join(fn(n) for n in helpers)
+          old='const todayRows = rows.filter(isTodayPreorder);\n      const displayRows = showOnlyActive ? todayRows.filter((p) => !isDoneStatus(p.status || "pending")) : todayRows;'
+          new='const todayRows = rows.filter(p=>p.pickup_date===selectedDate);\n      const displayRows = todayRows.filter(p=>(!showOnlyActive||!isDoneStatus(p.status))&&(!statusFilter||p.status===statusFilter)&&(!memberFilter||p.member_code===memberFilter));'
+          assert code.count(old)==1;code=code.replace(old,new).replace('今日の取り置きはありません。</td>','選択日の該当取り置きはありません。</td>').replace('今日の取り置きを${sorted.length}件','選択日の取り置きを${sorted.length}件').replace('p.preorder_price || p.price || 0','p.preorder_price ?? p.price ?? 0').replace('`${d.getMonth() + 1}/${d.getDate()}`','`${Number(value.slice(5,7))}/${Number(value.slice(8,10))}`')
+          css='''[hidden]{display:none!important}.demo-wrap{max-width:1440px;margin:auto;padding:16px}.demo-gate{max-width:460px;margin:8vh auto;padding:24px}.demo-layout{display:grid;grid-template-columns:220px minmax(0,1fr);gap:16px;align-items:start}.demo-main{min-width:0}.demo-nav{position:sticky;top:10px;max-height:calc(100vh - 20px);overflow:auto;display:flex;flex-direction:column;min-height:min(720px,calc(100vh - 20px));gap:12px}.demo-nav nav,.demo-bottom{display:grid;gap:6px}.demo-nav button,.demo-nav a{font-size:14px;text-align:left;white-space:normal;overflow-wrap:anywhere;padding:10px 12px;border:1px solid #d6ddd5;border-radius:9px;background:white;color:#233f32}.demo-nav button[aria-current=page]{background:#214f3b;color:white}.demo-bottom{margin-top:auto}.demo-header{margin-bottom:16px;padding:16px;background:#274e39;color:white;border-radius:14px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px}.demo-header h1{font-size:24px;margin:0;color:white}.demo-banner{padding:10px 14px;margin-bottom:12px;border:1px solid #e8d6a6;background:#fff6da;color:#4c4024;border-radius:10px;font-size:13px}.demo-card-hint{display:block;font-size:12px;color:#47614f}.click-card{cursor:pointer;display:flex;flex-direction:column;gap:6px;min-width:0}.click-card:focus-visible{outline:3px solid #46855e}.click-card .value{line-height:1.3;font-size:clamp(22px,2.5vw,32px);overflow-wrap:anywhere}.click-card .label{white-space:normal;overflow-wrap:anywhere}.demo-date{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:12px 0}.demo-date input{max-width:220px}.table-wrap{max-width:100%;overflow:auto}.demo-main section,.demo-main details{min-width:0}.demo-main input,.demo-main select,.demo-main textarea{max-width:100%}dialog{width:min(600px,94vw);border:1px solid #becbbf;border-radius:16px;padding:20px}dialog textarea{width:100%;min-height:160px}dialog::backdrop{background:#0007}#qrLookup{max-width:240px}#demoCatalogCards{margin-bottom:15px}@media(max-width:960px){.demo-layout{grid-template-columns:180px minmax(0,1fr)}.demo-nav{min-height:0}.demo-main .cards{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:650px){.demo-wrap{padding:8px}.demo-layout{display:block}.demo-nav{position:static;max-height:none;min-height:0;margin-bottom:12px}.demo-nav nav,.demo-bottom{grid-template-columns:repeat(2,minmax(0,1fr))}.demo-main .cards{grid-template-columns:repeat(2,minmax(0,1fr))}.demo-main .form-grid{grid-template-columns:1fr}.demo-header h1{font-size:20px}}'''
+          html='''<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'"><title>DPRO BAKERY 店舗管理｜公開DEMO</title><style>'''+style+css+'''</style></head><body><div class="demo-wrap"><section id="demoGate" class="panel demo-gate"><h1>DPRO BAKERY</h1><p>店舗・オーナー管理の公開DEMOです。架空データで体験できます。</p><form id="demoLogin"><label for="demoCode">DEMO管理コード 1234</label><input id="demoCode" type="password" inputmode="numeric" autocomplete="off" required><button type="submit" class="green">管理画面を開く</button></form><p id="demoLoginError" role="alert"></p></section><div id="demoApp" hidden><div class="demo-banner">公開DEMO・架空データ専用｜実取り置き・LINE送信・QR実読・チャージ・決済なし。再読み込みで初期化されます。</div><div class="demo-layout">'''+sidebar+'''<main class="demo-main"><header class="demo-header"><div><small>DPRO BAKERY / 店舗管理</small><h1 id="demoViewTitle">ダッシュボード</h1></div><button id="demoBack" type="button" class="ghost" hidden>← ダッシュボードへ戻る</button></header>'''+todo+pre+products+customer+pickup+eco+catalog+wallet+guide+'''</main></div></div></div><dialog id="lineDraftDialog"><h2>架空LINE文面・一覧</h2><textarea id="demoLineDraft" aria-label="架空文面"></textarea><p>送信しません。架空データのみです。</p><button id="lineDraftCopy" type="button" class="green">文面コピー</button><button id="lineDraftClose" type="button" class="ghost">閉じる</button><div id="lineDraftStatus" class="status-box info" role="status"></div></dialog><script>'''+Path('model.js').read_text()+code+'\n'+Path('ui.js').read_text()+'''</script></body></html>'''
+          class P(HTMLParser):
+              def __init__(self):super().__init__();self.ids=[];self.src=[]
+              def handle_starttag(self,t,attrs):
+                  a=dict(attrs)
+                  if 'id' in a:self.ids.append(a['id'])
+                  if t in ('script','link','iframe','img') and ('src' in a or 'href' in a):self.src.append(a)
+          parser=P();parser.feed(html);assert len(parser.ids)==len(set(parser.ids)), 'duplicate IDs';assert not parser.src,parser.src
+          assert "connect-src 'none'" in html and 'workers.dev' not in html and 'sessionStorage' not in html and 'localStorage' not in html and 'fetch(' not in html
+          Path('owner-demo.html').write_text(html,encoding='utf-8');Path('generated.js').write_text(re.search(r'<script>(.*?)</script>',html,re.S).group(1),encoding='utf-8');subprocess.run(['node','--check','generated.js'],check=True);Path('generated.js').unlink();print('PASS: existing owner panels, renderers, CSP, unique IDs, JS syntax, no network or storage')
+          DPRO_BAKERY_EOF
+          cat > browser.py <<'DPRO_BAKERY_EOF'
+          from playwright.sync_api import sync_playwright,expect
+          import subprocess,time,os
+          server=subprocess.Popen(['python','-m','http.server','8765','--bind','127.0.0.1'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+          try:
+            time.sleep(1)
+            with sync_playwright() as p:
+              browser=p.chromium.launch(headless=True)
+              for width,height in [(1440,1000),(820,1180),(390,844)]:
+                ctx=browser.new_context(viewport={'width':width,'height':height},timezone_id='Asia/Tokyo');page=ctx.new_page();errors=[];external=[]
+                page.on('pageerror',lambda e:errors.append(str(e)))
+                def route(r):
+                  if r.request.url.startswith('http://127.0.0.1:8765/'):r.continue_()
+                  else:external.append(r.request.url);r.abort()
+                page.route('**/*',route);page.on('dialog',lambda d:d.accept())
+                url='http://127.0.0.1:8765/owner-demo.html';page.goto(url)
+                def login(code):page.locator('#demoCode').fill(code);page.locator('#demoLogin button').click()
+                def nav(v):page.locator('.demo-nav [data-view="'+v+'"]').click()
+                def rows(n):expect(page.locator('#preordersTbody tr[data-row]') if False else page.locator('#preordersTbody tr')).to_have_count(n)
+                def viewport():assert page.evaluate('document.documentElement.scrollWidth<=innerWidth+2'),f'overflow {width}'
+                login('9999');expect(page.locator('#demoLoginError')).to_contain_text('確認');expect(page.locator('#demoApp')).to_be_hidden();login('1234');expect(page.locator('#cardPending')).to_have_text('2');expect(page.locator('#cardPreorders')).to_have_text('6');viewport()
+                page.locator('#cardPending').click();expect(page.locator('#demoViewTitle')).to_have_text('取り置き一覧');rows(2);page.locator('[data-preorder-id="D1"][data-preorder-status="preparing"]').click();rows(1);page.locator('#demoBack').click();expect(page.locator('#cardPreparing')).to_have_text('2');viewport()
+                nav('staff');page.locator('#qrLookup').fill('DEMO-BK-004');page.locator('#qrCheck').click();expect(page.locator('#preordersStatus')).to_contain_text('1件');page.locator('[data-preorder-id="D4"][data-preorder-status="picked_up"]').click();expect(page.locator('#preordersStatus')).to_contain_text('模擬保存');viewport()
+                nav('preorders');page.locator('[data-copy-line="D2"]').click();expect(page.locator('#lineDraftDialog')).to_be_visible();expect(page.locator('#demoLineDraft')).not_to_have_value('');page.locator('#lineDraftClose').click()
+                nav('products');page.locator('#prod_price_BK01').fill('500');page.locator('[data-product-save="BK01"]').click();expect(page.locator('#productsStatus')).to_contain_text('模擬保存');expect(page.locator('#prod_price_BK01')).to_have_value('500');viewport()
+                nav('catalog');page.locator('#catProduct').select_option('BK01');date=page.locator('#catDate').input_value();page.locator('#catTime').select_option('10:00');page.locator('#catForm button').click();expect(page.locator('#catStatus')).to_contain_text('500円');viewport()
+                nav('preorders');page.locator('#demoDate').fill(date);page.locator('#demoDate').dispatch_event('change');expect(page.locator('#preordersTbody')).to_contain_text('500円');rows(1)
+                nav('settings');page.locator('#maxOrdersInput').fill('25');page.locator('#savePickupButton').click();expect(page.locator('#pickupStatus')).to_contain_text('模擬保存');viewport();nav('owner');nav('settings');expect(page.locator('#maxOrdersInput')).to_have_value('25')
+                nav('eco');page.locator('#createEcoButton').click();expect(page.locator('#ecoStatus')).to_contain_text('送信しません');expect(page.locator('#ecoMessageBox')).to_have_value(__import__('re').compile('DEMO'));viewport()
+                nav('customers');expect(page.locator('#demoCustomers tr')).to_have_count(4);viewport();nav('wallet');expect(page.locator('#walletSection')).to_contain_text('上位オプション');nav('guide');expect(page.locator('#guideSection')).to_contain_text('本番API通信なし')
+                page.locator('#demoReset').click();expect(page.locator('#cardPending')).to_have_text('2');expect(page.locator('#cardPreorders')).to_have_text('6');nav('products');expect(page.locator('#prod_price_BK01')).to_have_value('480');page.locator('#demoLogout').click();expect(page.locator('#demoGate')).to_be_visible();page.goto(url+'?view=staff');login('1234');expect(page.locator('#staffDemo')).to_be_visible();assert page.evaluate('new Set([...document.querySelectorAll("[id]")].map(e=>e.id)).size===document.querySelectorAll("[id]").length');assert not external,external;assert not errors,errors;print(f'PASS {width}: login, dashboard/card/back, status, staff code match, draft, product, mock preorder, date list, settings, ECO, customer, guide, reset, direct entry, zero external network/errors');ctx.close()
+              browser.close()
+          finally:server.terminate();server.wait()
+          DPRO_BAKERY_EOF
+          node test-model.cjs
+          python generate.py
+          python browser.py
+          cd "$ROOT"
+          cp "$QA_DIR/owner-demo.html" owner-demo.html
+          git diff --check
+          test "$(git hash-object owner.html)" = "5bb206c7e67e219cfdf855e224785c448e1aa101"
+          git add -- owner-demo.html
+          test "$(git diff --cached --name-only)" = 'owner-demo.html'
+      - name: Commit verified demo only
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'BAKERY: isolated owner demo using existing management panels'
+          git push origin HEAD:main
+      - name: Request Pages publication (verify separately)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X POST repos/${{ github.repository }}/pages/builds || echo 'Automatic Pages publication will be checked separately'
