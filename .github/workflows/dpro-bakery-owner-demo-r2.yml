@@ -1,0 +1,263 @@
+name: DPRO BAKERY isolated owner DEMO R2
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/dpro-bakery-owner-demo-r2.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+  pages: write
+concurrency:
+  group: bakery-owner-demo-r1
+  cancel-in-progress: false
+jobs:
+  patch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install QA dependencies
+        run: |
+          python -m pip install playwright==1.51.0 pillow qrcode zxing-cpp
+          python -m playwright install --with-deps chromium
+      - name: Upgrade only the isolated demo after verification
+        shell: bash
+        run: |
+          set -euo pipefail
+          ROOT="$PWD"
+          test "$(git hash-object owner.html)" = "5bb206c7e67e219cfdf855e224785c448e1aa101"
+          test "$(git hash-object owner-demo.html)" = "98bad581f672956311b44da74899e9a20dc6949f"
+          QA_DIR=$(mktemp -d)
+          trap 'rm -rf "$QA_DIR"' EXIT
+          cp owner-demo.html "$QA_DIR/owner-demo.html"
+          cd "$QA_DIR"
+          cat > patch.py <<'BAKERY_R2_EOF'
+          from pathlib import Path
+          from html.parser import HTMLParser
+          from PIL import Image, ImageOps
+          import base64, io, json, re, subprocess, urllib.request, urllib.parse, hashlib, os, time
+          import qrcode
+          import zxingcpp
+          p=Path('owner-demo.html'); s=p.read_text(encoding='utf-8')
+          assert subprocess.check_output(['git','hash-object',str(p)],text=True).strip()=='98bad581f672956311b44da74899e9a20dc6949f','R1 source changed; stop'
+          def rep(a,b,n=1):
+              global s
+              assert s.count(a)==n,(a[:100],s.count(a),n)
+              s=s.replace(a,b)
+          def get(url,max_size=10_000_000):
+              assert url.startswith('https://')
+              req=urllib.request.Request(url,headers={'User-Agent':'DPRO-Bakery-DEMO/2.0 (public sample image preparation; https://dpro-shop.com/)'})
+              with urllib.request.urlopen(req,timeout=18) as r:
+                  assert r.status==200
+                  data=r.read(max_size+1);assert len(data)<=max_size
+                  return data
+          def photo(raw,credit):
+              with Image.open(io.BytesIO(raw)) as im:
+                  assert im.format in ('JPEG','PNG','WEBP')
+                  assert im.width>=100 and im.height>=100
+                  im=ImageOps.exif_transpose(im).convert('RGB');im.thumbnail((640,640))
+                  out=io.BytesIO();im.save(out,format='WEBP',quality=84)
+              return {'data':'data:image/webp;base64,'+base64.b64encode(out.getvalue()).decode(),'credit':credit}
+          # Public demo photographs only. No auth, no POST, no private data. Only allow public bakery_demo storage object path.
+          try:
+              catalog=json.loads(get('https://dpro-bakery-catalog-api.dpromstk2000.workers.dev/api/public/catalog?shop_code=bakery_demo',2_000_000));assert catalog.get('ok') and catalog.get('shop',{}).get('shop_code')=='bakery_demo'; rows=catalog.get('products',[])
+          except Exception as e:
+              print('NOTICE: demo catalog snapshot unavailable; use licensed reference photos',type(e).__name__);rows=[]
+          refs=[('BK01','食パン|shokupan|white bread','White_bread.jpg','ElinorD / CC BY-SA 3.0'),('BK02','クロワッサン|croissant','Croissant,_whole.jpg','SKopp / CC BY-SA 3.0'),('BK03','あんぱん|あんパン|アンパン|anpan','Anpan_001.jpg','Ocdp / CC0 1.0'),('BK04','たまごサンド|卵サンド|玉子サンド|egg sandwich','Egg-Sandwich.jpg','Salma kyari / CC0 1.0')]
+          photos={}
+          for code,pattern,file,license in refs:
+              for row in rows:
+                  if not re.search(pattern,str(row.get('product_name','')),re.I):continue
+                  u=urllib.parse.urlparse(str(row.get('image_url','')))
+                  if u.scheme!='https' or not (u.hostname or '').endswith('.supabase.co') or not re.match(r'^/storage/v1/object/public/[^/]+/bakery_demo/',urllib.parse.unquote(u.path)) or u.query or u.username:continue
+                  try:photos[code]=photo(get(u.geturl()),'既存BAKERY公開DEMOの商品写真（参考）');break
+                  except Exception:continue
+              if code not in photos:
+                  h=hashlib.md5(file.encode()).hexdigest();url='https://upload.wikimedia.org/wikipedia/commons/'+h[0]+'/'+h[:2]+'/'+urllib.parse.quote(file)
+                  try:photos[code]=photo(get(url),license+' / Wikimedia Commons: '+file+'（縮小・WebP変換、参考写真）')
+                  except Exception as e:print('BLOCKER: reference photo unavailable',code,type(e).__name__)
+          assert len(photos)==4,'All four photos must be available; do not publish incomplete catalog'
+          print('PASS: four actual photo assets embedded; public demo source or attributed Wikimedia reference')
+          qrs={}
+          for i in range(1,10):
+              code=f'DEMO-BK-{i:03d}';qr=qrcode.QRCode(error_correction=qrcode.constants.ERROR_CORRECT_M,box_size=8,border=4);qr.add_data(code);qr.make(fit=True);im=qr.make_image(fill_color='black',back_color='white').convert('RGB');out=io.BytesIO();im.save(out,format='PNG');assert zxingcpp.read_barcode(im).text==code; qrs[code]='data:image/png;base64,'+base64.b64encode(out.getvalue()).decode()
+          print('PASS: 9/9 QR images decoded; only local fictional member codes')
+          rep('reset();return{today,addDays,validDate,half,done,reset,data,counts,isClosed,nextDay,transition,create,saveProduct,saveRule,lookup,bookedQty};})();', '''function issueDemoMember(){if(customers.length>=9)throw Error('DEMOでは9名まで発行できます。');const i=customers.length+1,c={customer_name:`DEMO お客様${i}`,member_code:`DEMO-BK-${String(i).padStart(3,'0')}`,eco:'未設定'};customers.push(c);return clone(c)}
+          function saveDemoEco(code,value){const c=customers.find(x=>x.member_code===code);if(!c||!['希望','未設定'].includes(value))throw Error('架空会員を選択してください');c.eco=value;return clone(c)}
+          reset();return{today,addDays,validDate,half,done,reset,data,counts,isClosed,nextDay,transition,create,saveProduct,saveRule,lookup,bookedQty,issueDemoMember,saveDemoEco};})();''')
+          rep('data-view="products">商品・取り置き上限','data-view="products">商品・写真管理')
+          rep('data-view="settings">営業日・休業日','data-view="settings">店舗設定・営業日')
+          rep('data-view="catalog">お客様取り置き体験','data-view="catalog">写真付きパンカタログ')
+          rep('data-view="wallet">会員証・上位オプション</button></nav>','data-view="wallet">QRデジタル会員証</button><button type="button" data-view="charge">チャージ表示設定</button><button type="button" data-view="system">SYSTEM CHECK</button></nav>')
+          rep('<small>DPRO BAKERY / 店舗管理</small>','<small id="r2ShopLabel">DPRO BAKERY / 店舗管理</small>')
+          rep('実取り置き・LINE送信・QR実読・チャージ・決済なし。','実取り置き・LINE送信・実会員認証・チャージ・決済なし。QRは架空コードのみ。')
+          rep("wallet:'walletSection'};","wallet:'walletSection',charge:'chargeDemoSection',system:'systemDemoSection'};")
+          rep("products:'商品・取り置き上限'","products:'商品・写真管理'")
+          rep("settings:'営業日・休業日'","settings:'店舗設定・営業日・休業日'")
+          rep("wallet:'会員証・チャージ（説明）'","wallet:'QRデジタル会員証',charge:'チャージ表示設定（上位オプション）',system:'SYSTEM CHECK（DEMO）'")
+          rep('<summary>営業日・休業日・受け取り時間</summary>','<summary>店舗設定・営業日・休業日・受け取り時間</summary>')
+          profile='''<div class="panel r2-sub"><h2>店舗基本情報</h2><p>本番店舗作成・実LINE接続は行いません。表示名のみ模擬保存します。実名・メール・電話番号・認証情報は入力しないでください。</p><div class="form-grid two"><div><label for="r2ShopName">店舗名（架空）</label><input id="r2ShopName" maxlength="80"></div><div><label for="r2OwnerName">店長名（架空）</label><input id="r2OwnerName" maxlength="60"></div><div><label for="r2LineName">LINE公式表示名（架空）</label><input id="r2LineName" maxlength="80"></div><div><label>店舗コード</label><strong>bakery_demo（固定）</strong><p>LIFF：未接続・模擬環境</p></div></div><button class="green" id="r2SaveProfile" type="button">店舗情報を模擬保存</button><div id="r2ProfileStatus" class="status-box info" role="status"></div></div>'''
+          rep('<h2>取り置き受付設定</h2>',profile+'<h2>取り置き受付設定</h2>')
+          edit='''<div class="r2-sub"><h3>商品情報・写真の編集</h3><div class="form-grid two"><div><label for="r2ProductSelect">編集商品</label><select id="r2ProductSelect"></select><label for="r2ProductName">商品名</label><input id="r2ProductName" maxlength="100"><label for="r2Category">カテゴリー</label><input id="r2Category" maxlength="40"><label for="r2Description">商品説明</label><textarea id="r2Description" maxlength="300"></textarea><label for="r2Allergens">アレルギー表示（架空）</label><input id="r2Allergens" maxlength="100"><label class="day-option"><input type="checkbox" id="r2Published">カタログ公開</label><label class="day-option"><input type="checkbox" id="r2Soldout">売り切れ</label></div><div><div id="r2PhotoPreview"></div><label for="r2PhotoFile">商品写真（この画面だけで使用）</label><input id="r2PhotoFile" type="file" accept="image/jpeg,image/png,image/webp"><p class="small">実店舗へのアップロードなし。JPEG・PNG・WebP、2.5MB以内。</p></div></div><button class="green" id="r2SavePhoto" type="button">商品・写真を模擬保存</button><div class="status-box info" id="r2PhotoStatus" role="status"></div></div>'''
+          rep('<p>登録商品 <strong id="cardProducts">0</strong>件</p>',edit+'<p>登録商品 <strong id="cardProducts">0</strong>件（価格・取り置き上限の変更は下の一覧）</p>')
+          rep('<h2>お客様カタログ・取り置き体験</h2><p>架空の商品と会員で取り置きを体験します。写真付きカタログの実画面・写真登録は今回の模擬操作の対象外です。</p>','<h2 id="r2CatalogTitle">写真付きパンカタログ</h2><p>写真はDEMO用の参考写真です。商品名・価格・公開状態は模擬商品管理と連動します。</p><label for="r2CatalogSearch">商品検索</label><input id="r2CatalogSearch" type="search" placeholder="商品名・カテゴリー">')
+          wallet='''<section class="panel" id="walletSection"><h2>LINEデジタルQR会員証</h2><p>QR会員証は標準機能です。選択した架空会員のコードをQRとして表示します。実会員登録・実認証は行いません。</p><label for="r2MemberSelect">架空会員の選択</label><select id="r2MemberSelect"></select><div class="r2-wallet"><p>DEMO専用・店舗実利用不可</p><h3 id="r2MemberShop"></h3><strong id="r2MemberName"></strong><img id="r2MemberQR" alt="架空会員QR" width="220" height="220"><code id="r2MemberCode"></code><div id="r2ChargePreview" hidden>参考残高 1,000円（架空・決済不可）</div></div><div class="button-row"><button id="r2IssueMember" class="green" type="button">架空会員証を新規発行</button><button id="r2MemberStaff" type="button" class="blue">スタッフ側で照合を体験</button><button id="r2MemberCatalog" type="button" class="ghost">パンカタログへ</button></div><h3>いつものパン・取り置き履歴</h3><button id="r2Usual" type="button" class="ghost"></button><ul id="r2MemberHistory"></ul><label for="r2EcoPref">ECO通知希望（模擬）</label><select id="r2EcoPref"><option>希望</option><option>未設定</option></select><button id="r2SaveEco" type="button" class="green">希望を模擬保存</button><div id="r2MemberStatus" class="status-box info" role="status"></div><p>チャージは上位オプションです。</p><button data-view="charge" class="ghost" type="button">チャージ表示設定へ</button></section>'''
+          charge='''<section class="panel" id="chargeDemoSection"><h2>QR会員証・チャージ表示設定（上位オプション）</h2><p>QR会員証は常にON。残高・チャージ表示だけを切り替えます。実際のチャージ・返金・決済は行いません。</p><label class="day-option"><input id="r2ChargeToggle" type="checkbox">残高・チャージ機能を表示する（模擬）</label><button id="r2SaveMode" class="green" type="button">表示設定を模擬保存</button><p id="r2ModeLabel"></p><div id="r2ModeStatus" class="status-box info" role="status"></div><button data-view="wallet" class="ghost" type="button">会員証表示を確認</button></section><section class="panel" id="systemDemoSection"><h2>SYSTEM CHECK（公開DEMO）</h2><p>画面内の架空データの確認のみ。本番APIやDBの正常性を示すものではありません。</p><button type="button" class="green" id="r2RunCheck">DEMOの状態を確認</button><div class="status-box info" id="r2CheckResult"></div></section>'''
+          s,n=re.subn(r'<section class="panel" id="walletSection">.*?</section>',lambda _:wallet+charge,s,count=1,flags=re.S);assert n==1
+          rep('QRは会員コード入力での照合例、写真・LINE送信・決済・チャージは実行しません。','QRは架空会員コードを実際にエンコードしています。スタッフ側はコード照合の模擬操作です。写真は参考写真または画面内選択のみ。LINE送信・決済・チャージは実行しません。')
+          rep('QR読取りの代わりに、架空の会員コードを入力して照合します。実QR・カメラ・決済は使用しません。','QR会員証の架空コードを入力するか、会員証の「スタッフ側で照合を体験」から照合できます。実会員認証・カメラ・決済は使用しません。')
+          # Source attribution links for Wikimedia fallback, not remotely loaded assets.
+          credits='<details class="r2-sub"><summary>参考写真の出典</summary><p>写真は縮小・WebP変換。CC BY-SA 3.0の写真の変換物は同ライセンスで利用できます。商品は架空です。</p><ul>'
+          for code,pat,file,license in refs:
+              if photos[code]['credit'].startswith(license):
+                  url='https://commons.wikimedia.org/wiki/File:'+urllib.parse.quote(file); lic='https://creativecommons.org/licenses/by-sa/3.0/' if 'BY-SA' in license else 'https://creativecommons.org/publicdomain/zero/1.0/'
+                  credits+=f'<li>{license} — <a href="{url}" target="_blank" rel="noopener">{file}</a> / <a href="{lic}" target="_blank" rel="noopener">ライセンス</a></li>'
+          credits+='</ul></details>'
+          rep('<div id="catStatus" class="status-box info" role="status">実注文にはつながりません。</div>','<div id="catStatus" class="status-box info" role="status">実注文にはつながりません。</div>'+credits)
+          css='''\n#pickupSection .panel-head>div:first-child{flex:1;min-width:0}.r2-sub{padding:15px;border:1px solid #ddd4c4;border-radius:12px;background:#fffaf3;margin:12px 0}.r2-photo{width:100%;aspect-ratio:4/3;object-fit:cover;border-radius:9px;display:block;background:#eee}.r2-credit{font-size:10px;overflow-wrap:anywhere;color:#64584b}.r2-no-photo{padding:40px 8px;background:#eee;text-align:center}.r2-product{display:flex;flex-direction:column;gap:8px;min-width:0}.r2-product p{font-size:13px;margin:0}.r2-price{font-size:20px;font-weight:bold}.r2-wallet{max-width:360px;margin:16px auto;background:#28503b;color:#fff;text-align:center;padding:22px;border-radius:18px;display:flex;flex-direction:column;align-items:center;gap:12px}.r2-wallet h3,.r2-wallet p{margin:0;color:white}.r2-wallet img{width:min(220px,100%);height:auto;background:white;border:8px solid white;border-radius:6px}.r2-wallet code{color:white;font-size:18px}.r2-wallet strong{font-size:19px}.r2-sub input[type=checkbox]{width:auto}#demoCatalogCards{grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr))}.demo-nav button{min-height:40px}#r2PhotoPreview{max-width:360px}@media(max-width:650px){#demoCatalogCards{grid-template-columns:repeat(2,minmax(0,1fr))}.r2-product{padding:10px}.r2-product button{font-size:13px}.r2-product .r2-price{font-size:17px}}\n'''
+          rep('</style></head>',css+'</style></head>')
+          js=Path('extend.js').read_text().replace('PHOTO_DATA_PLACEHOLDER',json.dumps(photos,ensure_ascii=False)).replace('QR_DATA_PLACEHOLDER',json.dumps(qrs))
+          rep('</script></body></html>','\n'+js+'\n</script></body></html>')
+          class P(HTMLParser):
+              def __init__(self):super().__init__();self.ids=[];self.assets=[]
+              def handle_starttag(self,t,attrs):
+                  a=dict(attrs)
+                  if 'id' in a:self.ids.append(a['id'])
+                  if t in ('script','iframe','link','img') and ('src' in a or 'href' in a):self.assets.append(a.get('src',a.get('href','')))
+          parser=P();parser.feed(s);assert len(parser.ids)==len(set(parser.ids));assert all(x.startswith('data:') for x in parser.assets);assert "connect-src 'none'" in s and 'fetch(' not in s and 'localStorage' not in s and 'sessionStorage' not in s
+          Path('generated.js').write_text(re.search(r'<script>(.*?)</script>',s,re.S).group(1));subprocess.run(['node','--check','generated.js'],check=True);p.write_text(s,encoding='utf-8');print('PASS: R2 scope, unique IDs, CSP, syntax and original R1 isolation')
+          BAKERY_R2_EOF
+          cat > extend.js <<'BAKERY_R2_EOF'
+          // R2: memory-only profile, photo catalog and demonstration member QR.
+          const initialPhoto=PHOTO_DATA_PLACEHOLDER;
+          const qrImages=QR_DATA_PLACEHOLDER;
+          const defaults={shop:'こむぎベーカリー（DEMO）',owner:'DEMO店長',line:'こむぎベーカリー LINE（DEMO）',charge:false};
+          let profile={...defaults}, photos={}, edits={}, photoDraft=null, memberChoice='DEMO-BK-001';
+          const categories=['食パン','菓子パン','菓子パン','サンドイッチ'];
+          function initialExtras(){profile={...defaults};photos=structuredClone(initialPhoto);edits={};photoDraft=null;memberChoice='DEMO-BK-001';}
+          initialExtras();
+          function details(p){return {category:categories[Number(p.product_code.slice(2))-1]||'その他',allergens:'DEMO表示・実際の商品情報ではありません',published:true,soldout:false,...edits[p.product_code]};}
+          function setProfileForm(){$('r2ShopName').value=profile.shop;$('r2OwnerName').value=profile.owner;$('r2LineName').value=profile.line;$('r2ChargeToggle').checked=profile.charge;}
+          function saveProfile(){const shop=$('r2ShopName').value.trim(),owner=$('r2OwnerName').value.trim(),line=$('r2LineName').value.trim();if(!shop||!owner||!line){setDemoStatus('r2ProfileStatus','店舗名・店長名・LINE表示名を入力してください。','ng');return}profile={...profile,shop,owner,line};refreshExtras();setDemoStatus('r2ProfileStatus','店舗情報を模擬保存しました。');}
+          function picMarkup(p){const x=photos[p.product_code];return x?.data?`<img class="r2-photo" src="${escapeHtml(x.data)}" alt="${escapeHtml(p.product_name)}の参考写真"><small class="r2-credit">${escapeHtml(x.credit||'DEMO用に選択した写真')}</small>`:'<div class="r2-no-photo">写真未登録</div>';}
+          function renderPhotoCatalog(){const d=BakeryDemo.data(),query=$('r2CatalogSearch').value.trim().toLowerCase();$('r2CatalogTitle').textContent=profile.shop+'｜パンカタログ';const rows=d.products.filter(p=>details(p).published&&(`${p.product_name} ${p.description||''} ${details(p).category}`).toLowerCase().includes(query));$('demoCatalogCards').innerHTML=rows.length?rows.map(p=>{const e=details(p),available=p.is_preorder_available&&!e.soldout;return `<article class="card r2-product">${picMarkup(p)}<small>${escapeHtml(e.category)}</small><strong>${escapeHtml(p.product_name)}</strong><div class="r2-price">${p.preorder_price.toLocaleString()}円</div><p>${escapeHtml(p.description||'')}</p><small>${escapeHtml(e.allergens)}</small><button type="button" class="${available?'green':'ghost'}" data-r2-pick="${p.product_code}" ${available?'':'disabled'}>${available?'取り置きする':e.soldout?'売り切れ':'受付停止'}</button></article>`}).join(''):'<p>該当商品はありません。</p>';const select=$('catProduct'),old=select.value;select.innerHTML=d.products.filter(p=>details(p).published).map(p=>`<option value="${p.product_code}" ${p.is_preorder_available&&!details(p).soldout?'':'disabled'}>${escapeHtml(p.product_name)} ${p.preorder_price}円</option>`).join('');if([...select.options].some(o=>o.value===old&&!o.disabled))select.value=old;else select.selectedIndex=[...select.options].findIndex(o=>!o.disabled);document.querySelectorAll('[data-r2-pick]').forEach(b=>b.onclick=()=>{select.value=b.dataset.r2Pick;$('catForm').scrollIntoView({block:'start'});$('catQty').focus()});}
+          function loadPhotoEditor(){const list=BakeryDemo.data().products,old=$('r2ProductSelect').value;$('r2ProductSelect').innerHTML=list.map(p=>`<option value="${p.product_code}">${escapeHtml(p.product_name)}</option>`).join('');if(list.some(p=>p.product_code===old))$('r2ProductSelect').value=old;const p=list.find(p=>p.product_code===$('r2ProductSelect').value);if(!p)return;const d=details(p);$('r2ProductName').value=p.product_name;$('r2Category').value=d.category;$('r2Description').value=p.description||'';$('r2Allergens').value=d.allergens;$('r2Published').checked=d.published;$('r2Soldout').checked=d.soldout;$('r2PhotoFile').value='';photoDraft=null;$('r2PhotoPreview').innerHTML=picMarkup(p);}
+          function savePhotoEditor(){const code=$('r2ProductSelect').value,p=BakeryDemo.data().products.find(p=>p.product_code===code),name=$('r2ProductName').value.trim();if(!p||!name){setDemoStatus('r2PhotoStatus','商品名を入力してください。','ng');return}try{BakeryDemo.saveProduct(code,{...p,product_name:name,description:$('r2Description').value.trim()});edits[code]={category:$('r2Category').value.trim()||'その他',allergens:$('r2Allergens').value.trim(),published:$('r2Published').checked,soldout:$('r2Soldout').checked};if(photoDraft)photos[code]={...photoDraft,credit:'この画面で選択した参考写真（模擬保存済み）'};renderAll();loadPhotoEditor();setDemoStatus('r2PhotoStatus','商品・写真を模擬保存しました。');}catch(e){setDemoStatus('r2PhotoStatus',e.message,'ng')}}
+          function renderMember(){const d=BakeryDemo.data(),old=memberChoice;const member=d.customers.find(c=>c.member_code===old)||d.customers[0];memberChoice=member.member_code;$('r2MemberSelect').innerHTML=d.customers.map(c=>`<option value="${c.member_code}">${escapeHtml(c.customer_name)}</option>`).join('');$('r2MemberSelect').value=memberChoice;$('r2MemberShop').textContent=profile.shop;$('r2MemberName').textContent=member.customer_name;$('r2MemberCode').textContent=member.member_code;$('r2MemberQR').src=qrImages[member.member_code];$('r2MemberQR').alt='架空会員コード '+member.member_code+' のQR';$('r2EcoPref').value=member.eco==='希望'?'希望':'未設定';$('r2ChargePreview').hidden=!profile.charge;const rows=d.orders.filter(o=>o.member_code===memberChoice);$('r2MemberHistory').innerHTML=rows.length?rows.map(o=>`<li>${escapeHtml(o.pickup_date)} ${escapeHtml(o.pickup_time)} / ${escapeHtml(itemText(o))} / ${escapeHtml(statusLabel(o.status))}</li>`).join(''):'<li>取り置き履歴はありません。</li>';const last=rows.filter(o=>o.status==='picked_up').at(-1)||rows.at(-1);$('r2Usual').disabled=!last;$('r2Usual').dataset.code=last?.items?.[0]?.product_code||'';$('r2Usual').textContent=last?'いつものパン：'+last.items[0].product_name:'いつものパン（履歴なし）';}
+          function refreshExtras(){renderPhotoCatalog();renderMember();$('r2ChargeToggle').checked=profile.charge;$('r2ModeLabel').textContent=profile.charge?'QR会員証＋チャージ表示（模擬）':'QR会員証のみ（標準）';$('r2ShopLabel').textContent=profile.shop;}
+          // Bind additions after the original event listeners have been installed.
+          const oldRenderAll=renderAll;renderAll=function(){const selected=$('catMember').value;oldRenderAll();if([...$('catMember').options].some(o=>o.value===selected))$('catMember').value=selected;refreshExtras()};
+          const oldShowView=showView;showView=function(v){oldShowView(v);if(v==='settings')setProfileForm();if(v==='products')loadPhotoEditor();if(v==='wallet'||v==='charge'||v==='catalog')refreshExtras();if(v==='system')renderSystemCheck();};
+          const oldReset=resetDemo;resetDemo=function(){initialExtras();$('r2CatalogSearch').value='';oldReset();setProfileForm();loadPhotoEditor();refreshExtras();};
+          // R1 assigned the function reference directly; rebind reset and clear R2 state on logout.
+          $('demoReset').onclick=resetDemo;const oldLogout=$('demoLogout').onclick;$('demoLogout').onclick=()=>{initialExtras();oldLogout()};
+          $('r2SaveProfile').onclick=saveProfile;$('r2ProductSelect').onchange=loadPhotoEditor;$('r2SavePhoto').onclick=savePhotoEditor;$('r2CatalogSearch').oninput=renderPhotoCatalog;
+          $('r2PhotoFile').onchange=async e=>{const f=e.target.files[0];if(!f)return;if(!['image/jpeg','image/png','image/webp'].includes(f.type)||f.size>2_500_000){setDemoStatus('r2PhotoStatus','JPEG・PNG・WebP、2.5MB以内を選択してください。','ng');e.target.value='';return}const code=$('r2ProductSelect').value;try{const bitmap=await createImageBitmap(f);const scale=Math.min(1,720/Math.max(bitmap.width,bitmap.height));const c=document.createElement('canvas');c.width=Math.max(1,Math.round(bitmap.width*scale));c.height=Math.max(1,Math.round(bitmap.height*scale));c.getContext('2d').drawImage(bitmap,0,0,c.width,c.height);bitmap.close();if(code!==$('r2ProductSelect').value||!authenticated)return;photoDraft={data:c.toDataURL('image/webp',.82),credit:'この画面で選択した写真（未保存）'};$('r2PhotoPreview').innerHTML=`<img class="r2-photo" alt="選択写真" src="${photoDraft.data}">`;setDemoStatus('r2PhotoStatus','写真を選択しました。模擬保存を押してください。');}catch{setDemoStatus('r2PhotoStatus','写真を読み込めませんでした。','ng')}};
+          $('r2MemberSelect').onchange=e=>{memberChoice=e.target.value;renderMember()};$('r2IssueMember').onclick=()=>{try{const c=BakeryDemo.issueDemoMember();memberChoice=c.member_code;renderAll();setDemoStatus('r2MemberStatus','架空QR会員証を発行しました。')}catch(e){setDemoStatus('r2MemberStatus',e.message,'ng')}};
+          $('r2SaveEco').onclick=()=>{BakeryDemo.saveDemoEco(memberChoice,$('r2EcoPref').value);renderAll();setDemoStatus('r2MemberStatus','ECO希望を模擬保存しました。')};$('r2MemberStaff').onclick=()=>{showView('staff');$('qrLookup').value=memberChoice;$('qrCheck').click()};$('r2MemberCatalog').onclick=()=>{showView('catalog');$('catMember').value=memberChoice};$('r2Usual').onclick=()=>{const code=$('r2Usual').dataset.code;showView('catalog');$('catMember').value=memberChoice;const opt=[...$('catProduct').options].find(o=>o.value===code&&!o.disabled);if(opt)$('catProduct').value=code;else setDemoStatus('catStatus','現在この商品は取り置きできません。','ng')};
+          $('r2SaveMode').onclick=()=>{profile.charge=$('r2ChargeToggle').checked;refreshExtras();setDemoStatus('r2ModeStatus','表示設定を模擬保存しました。QR会員証は常に表示します。')};
+          function renderSystemCheck(){const data=BakeryDemo.data();$('r2CheckResult').textContent=`DEMO専用チェック：店舗 ${profile.shop}／商品 ${data.products.length}件／会員 ${data.customers.length}件／QR ${Object.keys(qrImages).length}種類。外部API未接続、本番の稼働状況は未検証です。`};$('r2RunCheck').onclick=renderSystemCheck;
+          // A hidden or sold-out product must never be orderable from the UI even through a stale select.
+          const oldCatSubmit=$('catForm').onsubmit;$('catForm').onsubmit=e=>{const p=BakeryDemo.data().products.find(p=>p.product_code===$('catProduct').value);if(!p||!details(p).published||details(p).soldout){e.preventDefault();setDemoStatus('catStatus','この商品は受付停止中です。','ng');return}oldCatSubmit(e)};
+          BAKERY_R2_EOF
+          cat > test-model.cjs <<'BAKERY_R2_EOF'
+          const assert=require('node:assert/strict'),D=require('./model.js');let n=0;function test(name,fn){fn();console.log('PASS '+name);n++}
+          const day=D.nextDay(),base={date:day,time:'10:00',code:'BK01',quantity:1,member:'DEMO-BK-001'};
+          test('today six',()=>assert.equal(D.counts().total,6));test('pending two',()=>assert.equal(D.counts().pending,2));test('active four',()=>assert.equal(D.counts().active,4));test('status prepare',()=>assert.equal(D.transition('D1','preparing').status,'preparing'));test('count updates',()=>assert.equal(D.counts().preparing,2));test('ready then pickup',()=>{D.transition('D1','ready');D.transition('D1','picked_up');assert.equal(D.counts().active,3)});test('finished blocked',()=>assert.throws(()=>D.transition('D1','pending')));test('non-ready pickup blocked',()=>assert.throws(()=>D.transition('D2','picked_up')));test('valid preorder',()=>assert.equal(D.create(base).total_amount,480));test('date isolation',()=>assert.equal(D.counts(day).total,1));test('past blocked',()=>assert.throws(()=>D.create({...base,date:D.addDays(D.today(),-1)})));test('bad minute blocked',()=>assert.throws(()=>D.create({...base,time:'10:15'})));test('bad date blocked',()=>assert.throws(()=>D.create({...base,date:'2026-02-31'})));test('stopped product blocked',()=>assert.throws(()=>D.create({...base,code:'BK04'})));test('daily product capacity',()=>assert.throws(()=>D.create({...base,quantity:8})));test('bad member blocked',()=>assert.throws(()=>D.create({...base,member:'real'})));test('product price change',()=>{D.saveProduct('BK01',{preorder_price:500,daily_preorder_limit:8,display_order:1,is_preorder_available:true});assert.equal(D.create(base).total_amount,500)});test('historical amount unchanged',()=>assert.equal(D.data().orders.find(x=>x.id==='D7').total_amount,480));test('special holiday',()=>{D.saveRule(D.data().rule,[{closed_date:day,reason:'臨時'}]);assert.throws(()=>D.create(base))});test('past holiday blocked',()=>assert.throws(()=>D.saveRule(D.data().rule,[{closed_date:D.addDays(D.today(),-1)}])));test('invalid schedule blocked',()=>assert.throws(()=>D.saveRule({...D.data().rule,pickup_times:['10:15']},[])));test('day cap blocked',()=>{D.saveRule({...D.data().rule,max_orders_per_day:2},[]);assert.throws(()=>D.create(base))});test('QR code lookup only active',()=>{assert(D.lookup('DEMO-BK-004').every(x=>!D.done(x.status)));assert.equal(D.lookup('wrong').length,0)});test('reset',()=>{D.reset();assert.equal(D.counts().total,6);assert.equal(D.data().products[0].preorder_price,480)});console.log(`${n}/${n} PASS`)
+          BAKERY_R2_EOF
+          cat > test-r2-model.cjs <<'BAKERY_R2_EOF'
+          const assert=require('node:assert/strict'),D=require('./model.js');let n=0;
+          function test(name,fn){fn();console.log('PASS '+name);n++}
+          D.reset();
+          test('existing four members preserved',()=>assert.equal(D.data().customers.length,4));
+          test('issue DEMO QR member',()=>{const c=D.issueDemoMember();assert.equal(c.member_code,'DEMO-BK-005');assert.equal(D.data().customers.length,5)});
+          test('ECO preference save and lookup',()=>{D.saveDemoEco('DEMO-BK-005','希望');assert.equal(D.data().customers.find(c=>c.member_code==='DEMO-BK-005').eco,'希望');assert.deepEqual(D.lookup('DEMO-BK-005'),[])});
+          test('invalid ECO preference rejected',()=>assert.throws(()=>D.saveDemoEco('DEMO-BK-005','real')));
+          test('invalid member rejected',()=>assert.throws(()=>D.saveDemoEco('real','希望')));
+          test('new member can make local preorder',()=>{const date=D.nextDay(),r=D.create({date,time:'10:00',code:'BK01',quantity:1,member:'DEMO-BK-005'});assert.equal(r.member_code,'DEMO-BK-005');assert.equal(r.total_amount,480)});
+          test('QR issuance cap 9',()=>{for(let i=6;i<=9;i++)assert.equal(D.issueDemoMember().member_code,'DEMO-BK-00'+i);assert.throws(()=>D.issueDemoMember())});
+          test('product name edit does not rewrite historical order',()=>{const product=D.data().products[0];D.saveProduct('BK01',{...product,product_name:'DEMO 新食パン'});assert.equal(D.data().products[0].product_name,'DEMO 新食パン');assert.equal(D.data().orders[0].items[0].product_name,product.product_name)});
+          test('reset clears newly issued members and product change',()=>{D.reset();assert.equal(D.data().customers.length,4);assert.equal(D.data().products[0].product_name,'国産小麦の食パン')});
+          console.log(`${n}/${n} R2 PASS`);
+          BAKERY_R2_EOF
+          cat > browser.py <<'BAKERY_R2_EOF'
+          from playwright.sync_api import sync_playwright,expect
+          import subprocess,time,os
+          server=subprocess.Popen(['python','-m','http.server','8765','--bind','127.0.0.1'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+          try:
+            time.sleep(1)
+            with sync_playwright() as p:
+              browser=p.chromium.launch(headless=True)
+              for width,height in [(1440,1000),(820,1180),(390,844)]:
+                ctx=browser.new_context(viewport={'width':width,'height':height},timezone_id='Asia/Tokyo');page=ctx.new_page();errors=[];external=[]
+                page.on('pageerror',lambda e:errors.append(str(e)))
+                def route(r):
+                  if r.request.url.startswith('http://127.0.0.1:8765/'):r.continue_()
+                  else:external.append(r.request.url);r.abort()
+                page.route('**/*',route);page.on('dialog',lambda d:d.accept())
+                url='http://127.0.0.1:8765/owner-demo.html';page.goto(url)
+                def login(code):page.locator('#demoCode').fill(code);page.locator('#demoLogin button').click()
+                def nav(v):page.locator('.demo-nav [data-view="'+v+'"]').click()
+                def rows(n):expect(page.locator('#preordersTbody tr[data-row]') if False else page.locator('#preordersTbody tr')).to_have_count(n)
+                def viewport():assert page.evaluate('document.documentElement.scrollWidth<=innerWidth+2'),f'overflow {width}'
+                login('9999');expect(page.locator('#demoLoginError')).to_contain_text('確認');expect(page.locator('#demoApp')).to_be_hidden();login('1234');expect(page.locator('#cardPending')).to_have_text('2');expect(page.locator('#cardPreorders')).to_have_text('6');viewport()
+                page.locator('#cardPending').click();expect(page.locator('#demoViewTitle')).to_have_text('取り置き一覧');rows(2);page.locator('[data-preorder-id="D1"][data-preorder-status="preparing"]').click();rows(1);page.locator('#demoBack').click();expect(page.locator('#cardPreparing')).to_have_text('2');viewport()
+                nav('staff');page.locator('#qrLookup').fill('DEMO-BK-004');page.locator('#qrCheck').click();expect(page.locator('#preordersStatus')).to_contain_text('1件');page.locator('[data-preorder-id="D4"][data-preorder-status="picked_up"]').click();expect(page.locator('#preordersStatus')).to_contain_text('模擬保存');viewport()
+                nav('preorders');page.locator('[data-copy-line="D2"]').click();expect(page.locator('#lineDraftDialog')).to_be_visible();expect(page.locator('#demoLineDraft')).not_to_have_value('');page.locator('#lineDraftClose').click()
+                nav('products');page.locator('#prod_price_BK01').fill('500');page.locator('[data-product-save="BK01"]').click();expect(page.locator('#productsStatus')).to_contain_text('模擬保存');expect(page.locator('#prod_price_BK01')).to_have_value('500');viewport()
+                nav('catalog');page.locator('#catProduct').select_option('BK01');date=page.locator('#catDate').input_value();page.locator('#catTime').select_option('10:00');page.locator('#catForm button').click();expect(page.locator('#catStatus')).to_contain_text('500円');viewport()
+                nav('preorders');page.locator('#demoDate').fill(date);page.locator('#demoDate').dispatch_event('change');expect(page.locator('#preordersTbody')).to_contain_text('500円');rows(1)
+                nav('settings');page.locator('#maxOrdersInput').fill('25');page.locator('#savePickupButton').click();expect(page.locator('#pickupStatus')).to_contain_text('模擬保存');viewport();nav('owner');nav('settings');expect(page.locator('#maxOrdersInput')).to_have_value('25')
+                nav('eco');page.locator('#createEcoButton').click();expect(page.locator('#ecoStatus')).to_contain_text('送信は行いません');expect(page.locator('#ecoMessageBox')).to_have_value(__import__('re').compile('DEMO'));viewport()
+                nav('customers');expect(page.locator('#demoCustomers tr')).to_have_count(4);viewport();nav('wallet');expect(page.locator('#walletSection')).to_contain_text('上位オプション');nav('guide');expect(page.locator('#guideSection')).to_contain_text('本番API通信なし')
+                # R2 tests on all three viewports: settings, photo catalog, QR membership and option switching.
+                nav('settings');page.locator('#r2ShopName').fill('DEMO ひだまりパン');page.locator('#r2OwnerName').fill('DEMO 店長');page.locator('#r2LineName').fill('DEMO LINE');page.locator('#r2SaveProfile').click();expect(page.locator('#r2ProfileStatus')).to_contain_text('模擬保存');expect(page.locator('#r2ShopLabel')).to_have_text('DEMO ひだまりパン');viewport()
+                nav('catalog');expect(page.locator('#r2CatalogTitle')).to_contain_text('DEMO ひだまりパン');expect(page.locator('#demoCatalogCards img')).to_have_count(4);page.wait_for_function("Array.from(document.querySelectorAll('#demoCatalogCards img')).every(x=>x.complete&&x.naturalWidth>0)");page.locator('#r2CatalogSearch').fill('クロワッサン');expect(page.locator('#demoCatalogCards img')).to_have_count(1);page.locator('#r2CatalogSearch').fill('');viewport()
+                nav('products');page.locator('#r2ProductSelect').select_option('BK01');page.locator('#r2ProductName').fill('DEMO ふんわり食パン');page.locator('#r2Description').fill('DEMO 商品説明');page.locator('#r2Category').fill('食パン');page.locator('#r2Allergens').fill('DEMO 小麦');from PIL import Image;import io
+                im=Image.new('RGB',(200,150),(120,80,40));buf=io.BytesIO();im.save(buf,format='PNG');page.locator('#r2PhotoFile').set_input_files({'name':'qa.png','mimeType':'image/png','buffer':buf.getvalue()});expect(page.locator('#r2PhotoStatus')).to_contain_text('写真を選択しました');page.locator('#r2SavePhoto').click();expect(page.locator('#r2PhotoStatus')).to_contain_text('模擬保存');viewport()
+                nav('catalog');expect(page.locator('#demoCatalogCards')).to_contain_text('DEMO ふんわり食パン');expect(page.locator('#demoCatalogCards')).to_contain_text('DEMO 商品説明');expect(page.locator('#demoCatalogCards')).to_contain_text('模擬保存済み');expect(page.locator('#demoCatalogCards')).to_contain_text('500円');page.locator('[data-r2-pick="BK01"]').click();expect(page.locator('#catProduct')).to_have_value('BK01')
+                nav('products');page.locator('#r2ProductSelect').select_option('BK01');page.locator('#r2Soldout').check();page.locator('#r2SavePhoto').click();nav('catalog');expect(page.locator('[data-r2-pick="BK01"]')).to_be_disabled();assert page.locator('#catProduct option[value=BK01]').is_disabled();nav('products');page.locator('#r2Published').uncheck();page.locator('#r2SavePhoto').click();nav('catalog');expect(page.locator('#demoCatalogCards img')).to_have_count(3);expect(page.locator('[data-r2-pick="BK01"]')).to_have_count(0);viewport()
+                nav('wallet');expect(page.locator('#r2MemberShop')).to_have_text('DEMO ひだまりパン');expect(page.locator('#r2MemberCode')).to_have_text('DEMO-BK-001');expect(page.locator('#r2ChargePreview')).to_be_hidden();page.wait_for_function("document.querySelector('#r2MemberQR').complete&&document.querySelector('#r2MemberQR').naturalWidth>0");page.locator('#r2MemberStaff').click();expect(page.locator('#qrLookup')).to_have_value('DEMO-BK-001');expect(page.locator('#staffDemo')).to_be_visible();nav('wallet');page.locator('#r2IssueMember').click();expect(page.locator('#r2MemberCode')).to_have_text('DEMO-BK-005');page.locator('#r2EcoPref').select_option('希望');page.locator('#r2SaveEco').click();expect(page.locator('#r2MemberStatus')).to_contain_text('模擬保存');nav('customers');expect(page.locator('#demoCustomers tr')).to_have_count(5);expect(page.locator('#demoCustomers')).to_contain_text('DEMO-BK-005');viewport()
+                nav('wallet');page.locator('#r2MemberCatalog').click();expect(page.locator('#catMember')).to_have_value('DEMO-BK-005');nav('charge');page.locator('#r2ChargeToggle').check();page.locator('#r2SaveMode').click();expect(page.locator('#r2ModeStatus')).to_contain_text('模擬保存');nav('wallet');expect(page.locator('#r2ChargePreview')).to_be_visible();expect(page.locator('#r2MemberQR')).to_be_visible();nav('charge');page.locator('#r2ChargeToggle').uncheck();page.locator('#r2SaveMode').click();nav('wallet');expect(page.locator('#r2ChargePreview')).to_be_hidden();expect(page.locator('#r2MemberQR')).to_be_visible();viewport();nav('system');expect(page.locator('#r2CheckResult')).to_contain_text('本番の稼働状況は未検証')
+                page.locator('#demoReset').click();nav('wallet');expect(page.locator('#r2MemberCode')).to_have_text('DEMO-BK-001');expect(page.locator('#r2MemberShop')).to_have_text('こむぎベーカリー（DEMO）');expect(page.locator('#r2ChargePreview')).to_be_hidden();nav('customers');expect(page.locator('#demoCustomers tr')).to_have_count(4);nav('catalog');expect(page.locator('#demoCatalogCards img')).to_have_count(4);expect(page.locator('#demoCatalogCards')).to_contain_text('国産小麦の食パン');print(f'PASS {width}: R2 store settings, photos, visibility, QR member issuance, member linkage, charge switch and local reset')
+                page.locator('#demoReset').click();expect(page.locator('#cardPending')).to_have_text('2');expect(page.locator('#cardPreorders')).to_have_text('6');nav('products');expect(page.locator('#prod_price_BK01')).to_have_value('480');page.locator('#demoLogout').click();expect(page.locator('#demoGate')).to_be_visible();page.goto(url+'?view=staff');login('1234');expect(page.locator('#staffDemo')).to_be_visible();page.goto(url+'?view=wallet');login('1234');expect(page.locator('#walletSection')).to_be_visible();page.goto(url+'?view=settings');login('1234');expect(page.locator('#r2ShopName')).to_be_visible();page.goto(url+'?view=catalog');login('1234');expect(page.locator('#demoCatalogCards img')).to_have_count(4);assert page.evaluate('new Set([...document.querySelectorAll("[id]")].map(e=>e.id)).size===document.querySelectorAll("[id]").length');assert not external,external;assert not errors,errors;print(f'PASS {width}: login, dashboard/card/back, status, staff code match, draft, product, mock preorder, date list, settings, ECO, customer, guide, reset, direct entry, zero external network/errors');ctx.close()
+              browser.close()
+          finally:server.terminate();server.wait()
+          BAKERY_R2_EOF
+          python patch.py
+          python - <<'PY'
+          from pathlib import Path
+          import re
+          s=Path('owner-demo.html').read_text()
+          model=s.split("const BakeryDemo=",1)[1].split("if(typeof module!=='undefined')module.exports=BakeryDemo;",1)[0]
+          Path('model.js').write_text("const BakeryDemo="+model+"if(typeof module!=='undefined')module.exports=BakeryDemo;")
+          PY
+          node --check model.js
+          node test-model.cjs
+          node test-r2-model.cjs
+          python browser.py
+          cd "$ROOT"
+          cp "$QA_DIR/owner-demo.html" owner-demo.html
+          git diff --check
+          test "$(git hash-object owner.html)" = "5bb206c7e67e219cfdf855e224785c448e1aa101"
+          git add -- owner-demo.html
+          test "$(git diff --cached --name-only)" = 'owner-demo.html'
+      - name: Commit only verified demo
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'BAKERY: store settings, QR membership and photo catalog in isolated demo R2'
+          git push origin HEAD:main
+      - name: Request Pages publication
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X POST repos/${{ github.repository }}/pages/builds || echo 'Automatic Pages publication will be checked separately'
