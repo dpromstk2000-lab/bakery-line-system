@@ -34,21 +34,28 @@ jobs:
           node --check bakery-support-data.js
           node --check bakery-support-ui.js
           cat > "$RUNNER_TEMP/bakery-r13c-test.py" <<'PYQA'
-          import json,sys,os,threading,http.server,functools,pathlib
+          import json,sys,os,threading,http.server,functools,pathlib,traceback
+          from urllib.parse import urlsplit
           from playwright.sync_api import sync_playwright
-          import fitz
+          import pymupdf as fitz
           ROOT=pathlib.Path(sys.argv[1] if len(sys.argv)>1 else '/tmp/bakery/bakery-line-system-main').resolve(); OUT=pathlib.Path(sys.argv[2] if len(sys.argv)>2 else '/tmp/bakeryqa/out');OUT.mkdir(parents=True,exist_ok=True)
           class Quiet(http.server.SimpleHTTPRequestHandler):
            def log_message(self,*args):pass
           srv=http.server.ThreadingHTTPServer(('127.0.0.1',0),functools.partial(Quiet,directory=str(ROOT)));threading.Thread(target=srv.serve_forever,daemon=True).start();BASE=f'http://127.0.0.1:{srv.server_port}/';report={'tests':[],'blocked':[],'errors':[],'pdf':[],'rectangles':[]};roles={'owner':14,'staff':7,'customer':8,'cashier':5}; widths=[1440,768,390,320]
           def run(name,fn):
            try:fn(); report['tests'].append({'name':name,'status':'PASS'}); print('PASS',name,flush=True)
-           except Exception as e:report['tests'].append({'name':name,'status':'FAIL','error':str(e)});print('FAIL',name,str(e)[:500],flush=True)
+           except Exception as e:report['tests'].append({'name':name,'status':'FAIL','error':str(e),'traceback':traceback.format_exc()});print('FAIL',name,traceback.format_exc(),flush=True)
            (OUT/'report.json').write_text(json.dumps(report,ensure_ascii=False,indent=2))
           def setup(ctx):
            def route(r):
             if r.request.url.startswith(BASE) and r.request.method in ('GET','HEAD'):r.continue_()
-            else:report['blocked'].append({'method':r.request.method,'origin':r.request.url.split('/')[2] if '://' in r.request.url else 'other'});r.abort()
+            else:
+             req=r.request;u=urlsplit(req.url);source=urlsplit(req.frame.url).path;action=None
+             if req.method=='POST':
+              try:action=json.loads(req.post_data or '{}').get('action')
+              except (ValueError,AttributeError):pass
+             read_check=(req.method=='POST' and u.scheme=='https' and u.netloc=='dpro-bakery-wallet-api.dpromstk2000.workers.dev' and u.path=='/api/simple/admin-check' and source=='/staff.html' and action=='read-check')
+             report['blocked'].append({'method':req.method,'origin':u.netloc,'path':u.path,'source':source,'known_staff_read_check':read_check});r.abort()
            ctx.route('**/*',route);ctx.on('page',lambda p:p.on('pageerror',lambda e:report['errors'].append(str(e))))
           def login(pg,extra=''):
            pg.goto(BASE+'owner-demo.html'+extra);assert pg.locator('#demoGate').is_visible();pg.locator('#demoCode').fill('0000');pg.locator('#demoLogin button').click();assert pg.locator('#demoGate').is_visible();pg.locator('#demoCode').fill('1234');pg.locator('#demoLogin button').click();pg.locator('#demoApp').wait_for(state='visible')
@@ -60,26 +67,26 @@ jobs:
             ctx=browser.new_context(viewport={'width':w,'height':{1440:900,768:1024,390:844,320:640}[w]},has_touch=w<700,device_scale_factor=1);setup(ctx);pg=ctx.new_page();pg.set_default_timeout(7000)
             def demo():
              blocked_before=len(report['blocked']);errors_before=len(report['errors']);login(pg);assert pg.locator('#bks-dashboard .bks-grid>*').count()==3;pg.locator('#bks-entry').click();dlg=pg.locator('.bks-dialog');assert dlg.is_visible();assert dlg.locator('.bks-grid>*').count()==3;pg.screenshot(path=str(OUT/f'demo-popup-{w}.png'));pg.keyboard.press('Escape');assert not dlg.is_visible();
-             pg.locator('[data-view=staff]').click();pg.locator('#qrLookup').fill('DEMO-BK-TEST');before=pg.locator('#qrLookup').input_value()
+             pg.locator('[data-view=staff]').click();pg.locator('#qrLookup').fill('DEMO-BK-TEST');qr_before=pg.locator('#qrLookup').input_value()
              for kind,fn in [('guide','guide.html'),('print','manual.html')]:
               pg.locator('#bks-entry').click()
               with pg.expect_popup() as pop:dlg.locator(f'[data-bks={kind}]').click()
               child=pop.value;child.wait_for_load_state();assert fn in child.url and 'role=staff' in child.url,child.url;assert child.locator('[data-role=staff]').get_attribute('aria-pressed')=='true';child.locator('#return').click();child.wait_for_event('close',timeout=5000) if not child.is_closed() else None
-             assert pg.locator('#qrLookup').input_value()==before;assert pg.locator('#demoViewTitle').inner_text()=='スタッフ・受け渡し';pg.locator('#bks-entry').click();dlg.locator('[data-bks=tutorial]').click();assert pg.locator('#bks-tour').is_visible();
+             assert pg.locator('#qrLookup').input_value()==qr_before, 'QR input restoration mismatch';assert pg.locator('#demoViewTitle').inner_text()=='スタッフ・受け渡し';pg.locator('#bks-entry').click();dlg.locator('[data-bks=tutorial]').click();assert pg.locator('#bks-tour').is_visible();
              for i in range(11):
               pos(pg);assert f'{i+1}/11' in pg.locator('.bks-handle').inner_text();
               if i==0:
                pg.screenshot(path=str(OUT/f'tutorial-{w}.png'))
-               box=pg.locator('.bks-handle').bounding_box(); before=pg.locator('#bks-tour').bounding_box(); x=box['x']+box['width']/2;y=box['y']+box['height']/2;h=pg.viewport_size['height'];dy=45 if before['y']+before['height']+55<h else -45
+               box=pg.locator('.bks-handle').bounding_box(); drag_before=pg.locator('#bks-tour').bounding_box(); x=box['x']+box['width']/2;y=box['y']+box['height']/2;h=pg.viewport_size['height'];dy=45 if drag_before['y']+drag_before['height']+55<h else -45
                if w<700:
                 cdp=ctx.new_cdp_session(pg);cdp.send('Input.dispatchTouchEvent',{'type':'touchStart','touchPoints':[{'x':x,'y':y}]});cdp.send('Input.dispatchTouchEvent',{'type':'touchMove','touchPoints':[{'x':x,'y':y+dy}]});cdp.send('Input.dispatchTouchEvent',{'type':'touchEnd','touchPoints':[]});cdp.detach()
                else:
                 pg.mouse.move(x,y);pg.mouse.down();pg.mouse.move(x,y+dy,steps=5);pg.mouse.up()
-               after=pg.locator('#bks-tour').bounding_box();assert abs(after['y']-before['y'])>5,(w,before,after);pos(pg)
+               after=pg.locator('#bks-tour').bounding_box();assert abs(after['y']-drag_before['y'])>5,(w,drag_before,after);pos(pg)
                if w<700:
                 cdp=ctx.new_cdp_session(pg);box=pg.locator('.bks-handle').bounding_box();cdp.send('Input.dispatchTouchEvent',{'type':'touchStart','touchPoints':[{'x':box['x']+15,'y':box['y']+10}]});cdp.send('Input.dispatchTouchEvent',{'type':'touchCancel','touchPoints':[]});cdp.detach();pos(pg)
               pg.locator('.bks-controls button').last.click()
-             pg.wait_for_timeout(100);assert not pg.locator('#bks-tour').is_visible();assert pg.locator('#qrLookup').input_value()==before;assert pg.locator('#demoViewTitle').inner_text()=='スタッフ・受け渡し';
+             pg.wait_for_timeout(100);assert not pg.locator('#bks-tour').is_visible();assert pg.locator('#qrLookup').input_value()==qr_before, 'QR input restoration mismatch';assert pg.locator('#demoViewTitle').inner_text()=='スタッフ・受け渡し';
              pg.locator('#bks-entry').click();dlg.locator('[data-bks=tutorial]').click();pg.locator('.bks-controls button').last.click();pg.locator('.bks-controls button').first.click();assert '1/11' in pg.locator('.bks-handle').inner_text();pg.locator('[data-view=products]').click();assert not pg.locator('#bks-tour').is_visible();assert len(report['blocked'])==blocked_before and len(report['errors'])==errors_before,(report['blocked'][blocked_before:],report['errors'][errors_before:])
             run(f'demo modal, tabs, 11 steps, restoration {w}',demo)
             def guide():
@@ -114,7 +121,7 @@ jobs:
             login(pg,'?tutorial=1');assert pg.locator('#bks-tour').is_visible();pg.locator('#demoLogout').click();assert not pg.locator('#bks-tour').is_visible();assert pg.locator('#demoGate').is_visible();assert pg.locator('#demoCode').input_value()==''
            run('dedicated DEMO query login gate/logout',safe)
            browser.close()
-          report['passed']=sum(x['status']=='PASS' for x in report['tests']);report['failed']=sum(x['status']=='FAIL' for x in report['tests']);(OUT/'report.json').write_text(json.dumps(report,ensure_ascii=False,indent=2));print('TOTAL',report['passed'],report['failed'],'blocked',len(report['blocked']),'errors',report['errors'][:8]);sys.exit(bool(report['failed']) or any(r['method'] not in ('GET','HEAD') for r in report['blocked']))
+          report['passed']=sum(x['status']=='PASS' for x in report['tests']);report['failed']=sum(x['status']=='FAIL' for x in report['tests']);report['unexpected_non_read_requests']=[r for r in report['blocked'] if r['method'] not in ('GET','HEAD') and not r['known_staff_read_check']];(OUT/'report.json').write_text(json.dumps(report,ensure_ascii=False,indent=2));print('TOTAL',report['passed'],report['failed'],'blocked',len(report['blocked']),'known staff read-check POST (blocked)',sum(r['known_staff_read_check'] for r in report['blocked']),'unexpected non-read requests',report['unexpected_non_read_requests'],'errors',report['errors'][:8]);sys.exit(bool(report['failed'] or report['unexpected_non_read_requests'] or report['errors']))
           PYQA
           python "$RUNNER_TEMP/bakery-r13c-test.py" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/bakery-r13c-qa"
       - name: Upload browser QA evidence
