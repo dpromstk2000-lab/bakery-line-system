@@ -36,7 +36,7 @@ jobs:
           cat > "$RUNNER_TEMP/bakery-r13c-test.py" <<'PYQA'
           import json,sys,os,threading,http.server,functools,pathlib,traceback
           from urllib.parse import urlsplit
-          from playwright.sync_api import sync_playwright
+          from playwright.sync_api import sync_playwright, Error as PlaywrightError
           import pymupdf as fitz
           ROOT=pathlib.Path(sys.argv[1] if len(sys.argv)>1 else '/tmp/bakery/bakery-line-system-main').resolve(); OUT=pathlib.Path(sys.argv[2] if len(sys.argv)>2 else '/tmp/bakeryqa/out');OUT.mkdir(parents=True,exist_ok=True)
           class Quiet(http.server.SimpleHTTPRequestHandler):
@@ -50,13 +50,22 @@ jobs:
            def route(r):
             if r.request.url.startswith(BASE) and r.request.method in ('GET','HEAD'):r.continue_()
             else:
-             req=r.request;u=urlsplit(req.url);source=urlsplit(req.frame.url).path;action=None
+             req=r.request;u=urlsplit(req.url);source=urlsplit(req.frame.url).path;action=None;payload=None
              if req.method=='POST':
-              try:action=json.loads(req.post_data or '{}').get('action')
+              try:payload=json.loads(req.post_data or '{}');action=payload.get('action')
               except (ValueError,AttributeError):pass
              read_check=(req.method=='POST' and u.scheme=='https' and u.netloc=='dpro-bakery-wallet-api.dpromstk2000.workers.dev' and u.path=='/api/simple/admin-check' and source=='/staff.html' and action=='read-check')
-             report['blocked'].append({'method':req.method,'origin':u.netloc,'path':u.path,'source':source,'known_staff_read_check':read_check});r.abort()
+             owner_read=(req.method=='POST' and u.scheme=='https' and u.netloc=='dpro-bakery-catalog-api.dpromstk2000.workers.dev' and u.path=='/api/admin/wallet-mode/get' and not u.query and source=='/owner.html' and isinstance(payload,dict) and set(payload)=={'shop_code','admin_code'})
+             report['blocked'].append({'method':req.method,'origin':u.netloc,'path':u.path,'source':source,'known_staff_read_check':read_check,'known_owner_wallet_read':owner_read});r.abort()
            ctx.route('**/*',route);ctx.on('page',lambda p:p.on('pageerror',lambda e:report['errors'].append(str(e))))
+          def close_child(child,parent):
+           assert not child.is_closed(), 'Child closed before return button was clicked'
+           assert child.locator('#return').is_visible(), 'Return button missing'
+           with child.expect_event('close',timeout=7000):
+            try:child.locator('#return').click()
+            except PlaywrightError as e:
+             if 'Target page, context or browser has been closed' not in str(e):raise
+           assert child.is_closed() and not parent.is_closed(), 'Expected only the child tab to close'
           def login(pg,extra=''):
            pg.goto(BASE+'owner-demo.html'+extra);assert pg.locator('#demoGate').is_visible();pg.locator('#demoCode').fill('0000');pg.locator('#demoLogin button').click();assert pg.locator('#demoGate').is_visible();pg.locator('#demoCode').fill('1234');pg.locator('#demoLogin button').click();pg.locator('#demoApp').wait_for(state='visible')
           def pos(pg):
@@ -71,7 +80,7 @@ jobs:
              for kind,fn in [('guide','guide.html'),('print','manual.html')]:
               pg.locator('#bks-entry').click()
               with pg.expect_popup() as pop:dlg.locator(f'[data-bks={kind}]').click()
-              child=pop.value;child.wait_for_load_state();assert fn in child.url and 'role=staff' in child.url,child.url;assert child.locator('[data-role=staff]').get_attribute('aria-pressed')=='true';child.locator('#return').click();child.wait_for_event('close',timeout=5000) if not child.is_closed() else None
+              child=pop.value;child.wait_for_load_state();assert fn in child.url and 'role=staff' in child.url,child.url;assert child.locator('[data-role=staff]').get_attribute('aria-pressed')=='true';close_child(child,pg)
              assert pg.locator('#qrLookup').input_value()==qr_before, 'QR input restoration mismatch';assert pg.locator('#demoViewTitle').inner_text()=='スタッフ・受け渡し';pg.locator('#bks-entry').click();dlg.locator('[data-bks=tutorial]').click();assert pg.locator('#bks-tour').is_visible();
              for i in range(11):
               pos(pg);assert f'{i+1}/11' in pg.locator('.bks-handle').inner_text();
@@ -110,18 +119,18 @@ jobs:
              run(f'print call and PDF {role} {k}',prints)
            def production():
             for f,r in [('owner.html','owner'),('staff.html','staff'),('wallet.html','customer'),('cashier.html','cashier'),('catalog.html','customer'),('catalog-admin.html','owner'),('charge-admin.html','owner'),('system-check.html','owner')]:
-             pg.goto(BASE+f);pg.locator('#bks-entry').click();dlg=pg.locator('.bks-dialog');assert dlg.is_visible();assert 'role='+r in dlg.locator('[data-bks=guide]').get_attribute('href');assert 'role='+r in dlg.locator('[data-bks=print]').get_attribute('href');assert dlg.locator('[data-bks=tutorial]').get_attribute('target')=='_blank';pg.keyboard.press('Escape');pg.locator('#bks-entry').click()
+             print('CHECK production-equivalent',f,flush=True);pg.goto(BASE+f);pg.locator('#bks-entry').click();dlg=pg.locator('.bks-dialog');assert dlg.is_visible();assert 'role='+r in dlg.locator('[data-bks=guide]').get_attribute('href');assert 'role='+r in dlg.locator('[data-bks=print]').get_attribute('href');assert dlg.locator('[data-bks=tutorial]').get_attribute('target')=='_blank';pg.keyboard.press('Escape');pg.locator('#bks-entry').click()
              with pg.expect_popup() as pop:dlg.locator('[data-bks=guide]').click()
-             child=pop.value;child.wait_for_load_state();assert child.locator('[data-role='+r+']').get_attribute('aria-pressed')=='true';child.locator('#return').click();child.wait_for_event('close',timeout=5000) if not child.is_closed() else None
+             child=pop.value;child.wait_for_load_state();assert child.locator('[data-role='+r+']').get_attribute('aria-pressed')=='true';close_child(child,pg)
              pg.locator('#bks-entry').click()
              with pg.expect_popup() as pop:dlg.locator('[data-bks=print]').click()
-             child=pop.value;child.wait_for_load_state();assert child.locator('[data-role='+r+']').get_attribute('aria-pressed')=='true';child.locator('#return').click();child.wait_for_event('close',timeout=5000) if not child.is_closed() else None
+             child=pop.value;child.wait_for_load_state();assert child.locator('[data-role='+r+']').get_attribute('aria-pressed')=='true';close_child(child,pg)
            run('8 production-equivalent entries (external blocked)',production)
            def safe():
             login(pg,'?tutorial=1');assert pg.locator('#bks-tour').is_visible();pg.locator('#demoLogout').click();assert not pg.locator('#bks-tour').is_visible();assert pg.locator('#demoGate').is_visible();assert pg.locator('#demoCode').input_value()==''
            run('dedicated DEMO query login gate/logout',safe)
            browser.close()
-          report['passed']=sum(x['status']=='PASS' for x in report['tests']);report['failed']=sum(x['status']=='FAIL' for x in report['tests']);report['unexpected_non_read_requests']=[r for r in report['blocked'] if r['method'] not in ('GET','HEAD') and not r['known_staff_read_check']];(OUT/'report.json').write_text(json.dumps(report,ensure_ascii=False,indent=2));print('TOTAL',report['passed'],report['failed'],'blocked',len(report['blocked']),'known staff read-check POST (blocked)',sum(r['known_staff_read_check'] for r in report['blocked']),'unexpected non-read requests',report['unexpected_non_read_requests'],'errors',report['errors'][:8]);sys.exit(bool(report['failed'] or report['unexpected_non_read_requests'] or report['errors']))
+          report['passed']=sum(x['status']=='PASS' for x in report['tests']);report['failed']=sum(x['status']=='FAIL' for x in report['tests']);report['unexpected_non_read_requests']=[r for r in report['blocked'] if r['method'] not in ('GET','HEAD') and not (r['known_staff_read_check'] or r['known_owner_wallet_read'])];(OUT/'report.json').write_text(json.dumps(report,ensure_ascii=False,indent=2));print('TOTAL',report['passed'],report['failed'],'blocked',len(report['blocked']),'known staff read-check POST (blocked)',sum(r['known_staff_read_check'] for r in report['blocked']),'known owner wallet read POST (blocked)',sum(r['known_owner_wallet_read'] for r in report['blocked']),'unexpected non-read requests',report['unexpected_non_read_requests'],'errors',report['errors'][:8]);sys.exit(bool(report['failed'] or report['unexpected_non_read_requests'] or report['errors']))
           PYQA
           python "$RUNNER_TEMP/bakery-r13c-test.py" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/bakery-r13c-qa"
       - name: Upload browser QA evidence
