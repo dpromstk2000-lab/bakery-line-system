@@ -1,0 +1,127 @@
+name: DPRO BAKERY R13C isolated browser QA
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, r13c-bakery]
+    paths:
+      - '.github/workflows/dpro-bakery-r13c-support-qa.yml'
+      - 'bakery-support-*'
+      - 'owner-demo.html'
+      - 'guide.html'
+      - 'manual.html'
+permissions:
+  contents: read
+jobs:
+  browser-qa:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install isolated QA dependencies
+        run: |
+          python -m pip install playwright pymupdf
+          python -m playwright install --with-deps chromium
+          sudo apt-get install -y fonts-noto-cjk
+      - name: Syntax and isolated browser QA
+        run: |
+          set -euo pipefail
+          node --check bakery-support-entry.js
+          node --check bakery-support-data.js
+          node --check bakery-support-ui.js
+          cat > "$RUNNER_TEMP/bakery-r13c-test.py" <<'PYQA'
+          import json,sys,os,threading,http.server,functools,pathlib
+          from playwright.sync_api import sync_playwright
+          import fitz
+          ROOT=pathlib.Path(sys.argv[1] if len(sys.argv)>1 else '/tmp/bakery/bakery-line-system-main').resolve(); OUT=pathlib.Path(sys.argv[2] if len(sys.argv)>2 else '/tmp/bakeryqa/out');OUT.mkdir(parents=True,exist_ok=True)
+          class Quiet(http.server.SimpleHTTPRequestHandler):
+           def log_message(self,*args):pass
+          srv=http.server.ThreadingHTTPServer(('127.0.0.1',0),functools.partial(Quiet,directory=str(ROOT)));threading.Thread(target=srv.serve_forever,daemon=True).start();BASE=f'http://127.0.0.1:{srv.server_port}/';report={'tests':[],'blocked':[],'errors':[],'pdf':[],'rectangles':[]};roles={'owner':14,'staff':7,'customer':8,'cashier':5}; widths=[1440,768,390,320]
+          def run(name,fn):
+           try:fn(); report['tests'].append({'name':name,'status':'PASS'}); print('PASS',name,flush=True)
+           except Exception as e:report['tests'].append({'name':name,'status':'FAIL','error':str(e)});print('FAIL',name,str(e)[:500],flush=True)
+           (OUT/'report.json').write_text(json.dumps(report,ensure_ascii=False,indent=2))
+          def setup(ctx):
+           def route(r):
+            if r.request.url.startswith(BASE) and r.request.method in ('GET','HEAD'):r.continue_()
+            else:report['blocked'].append({'method':r.request.method,'origin':r.request.url.split('/')[2] if '://' in r.request.url else 'other'});r.abort()
+           ctx.route('**/*',route);ctx.on('page',lambda p:p.on('pageerror',lambda e:report['errors'].append(str(e))))
+          def login(pg,extra=''):
+           pg.goto(BASE+'owner-demo.html'+extra);assert pg.locator('#demoGate').is_visible();pg.locator('#demoCode').fill('0000');pg.locator('#demoLogin button').click();assert pg.locator('#demoGate').is_visible();pg.locator('#demoCode').fill('1234');pg.locator('#demoLogin button').click();pg.locator('#demoApp').wait_for(state='visible')
+          def pos(pg):
+           pg.wait_for_timeout(70);g=pg.evaluate('''()=>{let a=document.querySelector('.bks-target').getBoundingClientRect(),b=document.querySelector('#bks-tour').getBoundingClientRect(),w=document.documentElement.clientWidth,h=innerHeight;return {a:[a.x,a.y,a.width,a.height],b:[b.x,b.y,b.width,b.height],overlap:Math.max(0,Math.min(a.right,b.right)-Math.max(a.left,b.left))*Math.max(0,Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top)),inside:b.left>=0&&b.top>=0&&b.right<=w+1&&b.bottom<=h+1}}''');assert g['inside'] and g['overlap']<1,g;report['rectangles'].append(g)
+          with sync_playwright() as pw:
+           browser=pw.chromium.launch(executable_path=os.environ.get('CHROMIUM'),headless=True,args=['--no-sandbox']);
+           for w in widths:
+            ctx=browser.new_context(viewport={'width':w,'height':{1440:900,768:1024,390:844,320:640}[w]},has_touch=w<700,device_scale_factor=1);setup(ctx);pg=ctx.new_page();pg.set_default_timeout(7000)
+            def demo():
+             blocked_before=len(report['blocked']);errors_before=len(report['errors']);login(pg);assert pg.locator('#bks-dashboard .bks-grid>*').count()==3;pg.locator('#bks-entry').click();dlg=pg.locator('.bks-dialog');assert dlg.is_visible();assert dlg.locator('.bks-grid>*').count()==3;pg.screenshot(path=str(OUT/f'demo-popup-{w}.png'));pg.keyboard.press('Escape');assert not dlg.is_visible();
+             pg.locator('[data-view=staff]').click();pg.locator('#qrLookup').fill('DEMO-BK-TEST');before=pg.locator('#qrLookup').input_value()
+             for kind,fn in [('guide','guide.html'),('print','manual.html')]:
+              pg.locator('#bks-entry').click()
+              with pg.expect_popup() as pop:dlg.locator(f'[data-bks={kind}]').click()
+              child=pop.value;child.wait_for_load_state();assert fn in child.url and 'role=staff' in child.url,child.url;assert child.locator('[data-role=staff]').get_attribute('aria-pressed')=='true';child.locator('#return').click();child.wait_for_event('close',timeout=5000) if not child.is_closed() else None
+             assert pg.locator('#qrLookup').input_value()==before;assert pg.locator('#demoViewTitle').inner_text()=='スタッフ・受け渡し';pg.locator('#bks-entry').click();dlg.locator('[data-bks=tutorial]').click();assert pg.locator('#bks-tour').is_visible();
+             for i in range(11):
+              pos(pg);assert f'{i+1}/11' in pg.locator('.bks-handle').inner_text();
+              if i==0:
+               pg.screenshot(path=str(OUT/f'tutorial-{w}.png'))
+               box=pg.locator('.bks-handle').bounding_box(); before=pg.locator('#bks-tour').bounding_box(); x=box['x']+box['width']/2;y=box['y']+box['height']/2;h=pg.viewport_size['height'];dy=45 if before['y']+before['height']+55<h else -45
+               if w<700:
+                cdp=ctx.new_cdp_session(pg);cdp.send('Input.dispatchTouchEvent',{'type':'touchStart','touchPoints':[{'x':x,'y':y}]});cdp.send('Input.dispatchTouchEvent',{'type':'touchMove','touchPoints':[{'x':x,'y':y+dy}]});cdp.send('Input.dispatchTouchEvent',{'type':'touchEnd','touchPoints':[]});cdp.detach()
+               else:
+                pg.mouse.move(x,y);pg.mouse.down();pg.mouse.move(x,y+dy,steps=5);pg.mouse.up()
+               after=pg.locator('#bks-tour').bounding_box();assert abs(after['y']-before['y'])>5,(w,before,after);pos(pg)
+               if w<700:
+                cdp=ctx.new_cdp_session(pg);box=pg.locator('.bks-handle').bounding_box();cdp.send('Input.dispatchTouchEvent',{'type':'touchStart','touchPoints':[{'x':box['x']+15,'y':box['y']+10}]});cdp.send('Input.dispatchTouchEvent',{'type':'touchCancel','touchPoints':[]});cdp.detach();pos(pg)
+              pg.locator('.bks-controls button').last.click()
+             pg.wait_for_timeout(100);assert not pg.locator('#bks-tour').is_visible();assert pg.locator('#qrLookup').input_value()==before;assert pg.locator('#demoViewTitle').inner_text()=='スタッフ・受け渡し';
+             pg.locator('#bks-entry').click();dlg.locator('[data-bks=tutorial]').click();pg.locator('.bks-controls button').last.click();pg.locator('.bks-controls button').first.click();assert '1/11' in pg.locator('.bks-handle').inner_text();pg.locator('[data-view=products]').click();assert not pg.locator('#bks-tour').is_visible();assert len(report['blocked'])==blocked_before and len(report['errors'])==errors_before,(report['blocked'][blocked_before:],report['errors'][errors_before:])
+            run(f'demo modal, tabs, 11 steps, restoration {w}',demo)
+            def guide():
+             pg.goto(BASE+'guide.html');assert pg.locator('.role').count()==4
+             for role,count in roles.items():
+              pg.locator(f'[data-role={role}]').click();assert pg.locator('.topic').count()==count
+              for i in range(count):
+               if w<=700:pg.locator('.mobile').select_option(str(i))
+               else:pg.locator(f'.topic[data-topic="{i}"]').click()
+               assert pg.locator('.article').get_attribute('data-topic')==str(i);assert pg.locator('.article ol li').count()>=2
+              assert pg.locator('.faq-panel h4').count()>=3
+             assert pg.evaluate('document.documentElement.scrollWidth<=innerWidth+1');pg.screenshot(path=str(OUT/f'guide-{w}.png'),full_page=True)
+            run(f'guide all 34 topics 4 roles {w}',guide);ctx.close()
+           ctx=browser.new_context(viewport={'width':1440,'height':900});setup(ctx);pg=ctx.new_page();pg.set_default_timeout(7000)
+           for role,count in roles.items():
+            for k in ['quick','detail']:
+             def prints():
+              pg.goto(BASE+'manual.html?role='+role);pg.evaluate('()=>{window.__printCount=0;window.print=()=>window.__printCount++}');pg.locator(f'[data-kind={k}]').click();pg.locator('#print-button').click();assert pg.evaluate('window.__printCount')==1
+              headings=pg.locator('.manual-topic h3').all_inner_texts();assert len(headings)==count if k=='detail' else len(headings)>0
+              filename=OUT/f'{role}-{k}.pdf';pg.pdf(path=str(filename),format='A4',prefer_css_page_size=True,print_background=True);d=fitz.open(filename);texts=''.join(p.get_text() for p in d);assert len(d)==1 if k=='quick' else len(d)>=1,(role,k,len(d));assert all(abs(p.rect.width-595)<2 and abs(p.rect.height-842)<2 and len(p.get_text().strip())>30 for p in d);assert all(h.replace(' ','') in texts.replace(' ','').replace('\n','') for h in headings),(role,k,headings,texts[:150]);report['pdf'].append({'role':role,'kind':k,'pages':len(d),'headings':len(headings)});d[0].get_pixmap(matrix=fitz.Matrix(1,1)).save(str(OUT/f'{role}-{k}.png'))
+             run(f'print call and PDF {role} {k}',prints)
+           def production():
+            for f,r in [('owner.html','owner'),('staff.html','staff'),('wallet.html','customer'),('cashier.html','cashier'),('catalog.html','customer'),('catalog-admin.html','owner'),('charge-admin.html','owner'),('system-check.html','owner')]:
+             pg.goto(BASE+f);pg.locator('#bks-entry').click();dlg=pg.locator('.bks-dialog');assert dlg.is_visible();assert 'role='+r in dlg.locator('[data-bks=guide]').get_attribute('href');assert 'role='+r in dlg.locator('[data-bks=print]').get_attribute('href');assert dlg.locator('[data-bks=tutorial]').get_attribute('target')=='_blank';pg.keyboard.press('Escape');pg.locator('#bks-entry').click()
+             with pg.expect_popup() as pop:dlg.locator('[data-bks=guide]').click()
+             child=pop.value;child.wait_for_load_state();assert child.locator('[data-role='+r+']').get_attribute('aria-pressed')=='true';child.locator('#return').click();child.wait_for_event('close',timeout=5000) if not child.is_closed() else None
+             pg.locator('#bks-entry').click()
+             with pg.expect_popup() as pop:dlg.locator('[data-bks=print]').click()
+             child=pop.value;child.wait_for_load_state();assert child.locator('[data-role='+r+']').get_attribute('aria-pressed')=='true';child.locator('#return').click();child.wait_for_event('close',timeout=5000) if not child.is_closed() else None
+           run('8 production-equivalent entries (external blocked)',production)
+           def safe():
+            login(pg,'?tutorial=1');assert pg.locator('#bks-tour').is_visible();pg.locator('#demoLogout').click();assert not pg.locator('#bks-tour').is_visible();assert pg.locator('#demoGate').is_visible();assert pg.locator('#demoCode').input_value()==''
+           run('dedicated DEMO query login gate/logout',safe)
+           browser.close()
+          report['passed']=sum(x['status']=='PASS' for x in report['tests']);report['failed']=sum(x['status']=='FAIL' for x in report['tests']);(OUT/'report.json').write_text(json.dumps(report,ensure_ascii=False,indent=2));print('TOTAL',report['passed'],report['failed'],'blocked',len(report['blocked']),'errors',report['errors'][:8]);sys.exit(bool(report['failed']) or any(r['method'] not in ('GET','HEAD') for r in report['blocked']))
+          PYQA
+          python "$RUNNER_TEMP/bakery-r13c-test.py" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/bakery-r13c-qa"
+      - name: Upload browser QA evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bakery-r13c-qa
+          path: ${{ runner.temp }}/bakery-r13c-qa
+          if-no-files-found: warn
+          retention-days: 14
